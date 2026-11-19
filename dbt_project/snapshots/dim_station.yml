@@ -1,0 +1,25 @@
+snapshots:
+  - name: dim_station
+    relation: ref('int_station_current')
+    config:
+      unique_key: station_id
+      strategy: check
+      check_cols:
+        - station_name
+        - latitude
+        - longitude
+        - slots_at_station
+      # check_cols decides WHETHER something changed; updated_at decides WHAT
+      # timestamp to stamp that change with. Without this, dbt defaults updated_at
+      # to snapshot_get_time() (wall-clock time of the `dbt snapshot` run) instead
+      # of the real event-time the ingest first observed the new state.
+      updated_at: first_observed_at
+      hard_deletes: invalidate
+      # "High date" sentinel instead of NULL for the current row - standard SCD2
+      # convention (Kimball/Data Vault), lets consumers write
+      # `WHERE x BETWEEN dbt_valid_from AND dbt_valid_to` without an `OR ... IS NULL`.
+      # Applies prospectively only: existing rows already carrying NULL keep NULL
+      # until they're next touched by a real change.
+      # timestamptz to DuckDB-owy typ ze strefą; Databricks ma jeden TIMESTAMP (patrz
+      # ten sam fix w stg_veturilo).
+      dbt_valid_to_current: "{{ 'timestamptz' if target.type == 'duckdb' else 'timestamp' }} '9999-12-31'"

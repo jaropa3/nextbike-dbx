@@ -1,0 +1,406 @@
+version: 2
+
+models:
+  - name: dim_dates
+    description: >
+      Date dimension, one row per calendar day from 2025-01-01 to 2027-12-31 (fixed range,
+      not derived from observed ingest data - see comment in the .sql file for why). Joins
+      in Polish public holidays from the hand-maintained holidays seed.
+
+    columns:
+      - name: date
+        description: "Calendar date - the grain and natural key of this dimension."
+        tests: [not_null, unique]
+      - name: dow
+        description: "Day of week, Postgres/DuckDB EXTRACT(DOW) convention: 0 = Sunday ... 6 = Saturday."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+                max_value: 6
+      - name: week
+        description: "ISO-ish week number of the year, via EXTRACT(WEEK)."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 1
+                max_value: 53
+      - name: is_weekend
+        description: "True for Saturday/Sunday (dow in (0, 6))."
+        tests: [not_null]
+      - name: is_holiday
+        description: "True when the date matches a row in the holidays seed."
+        tests: [not_null]
+
+  - name: dim_station_history
+    description: >
+      Mart wrapper over the dim_station snapshot: full SCD2 history (one row per
+      station_id per tracked-attribute change), with dbt internals (dbt_scd_id,
+      dbt_updated_at) dropped and dbt_valid_from/dbt_valid_to renamed to
+      valid_from/valid_to + an is_current flag, so consumers don't need to know
+      about the timestamptz '9999-12-31' sentinel. Grain: (station_id, valid_from).
+
+    columns:
+      - name: station_id
+        description: "Business key of the station, as assigned by citybik.es."
+        tests: [not_null]
+      - name: station_name
+        description: "Station display name, as assigned by citybik.es."
+        tests: [not_null]
+      - name: latitude
+        description: "Station latitude, as assigned by citybik.es."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: -90
+                max_value: 90
+      - name: longitude
+        description: "Station longitude, as assigned by citybik.es."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: -180
+                max_value: 180
+      - name: slots_at_station
+        description: "Number of docking slots at the station, as of this version."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: valid_from
+        description: "Event-time start of this version (dbt_valid_from, renamed)."
+        tests: [not_null]
+      - name: valid_to
+        description: >
+          Event-time end of this version (dbt_valid_to, renamed) - timestamptz
+          '9999-12-31' for the current version, see is_current.
+        tests: [not_null]
+      - name: is_current
+        description: "True for the single currently-active version per station_id."
+        tests: [not_null]
+
+  - name: fct_station_daily
+    description: >
+      Daily summary per station: avg/min/max available bikes and empty slots,
+      plus hours_empty/hours_full as a simple outage proxy (a whole hour where
+      every snapshot in it reported 0 bikes / 0 empty slots - see the .sql file
+      for why avg = 0 implies the whole hour, not just one bad reading).
+      Grain: (station_id, aggregation_date).
+
+    tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - station_id
+              - aggregation_date
+
+    columns:
+      - name: station_id
+        description: "Business key of the station, as assigned by citybik.es."
+        tests: [not_null]
+      - name: station_name
+        description: "Current station display name (via int_station_current)."
+      - name: aggregation_date
+        description: "Calendar date of the daily summary."
+        tests: [not_null]
+      - name: is_working_day
+        description: "True for working days (not weekend, not a Polish public holiday)."
+        tests: [not_null]
+      - name: available_bikes_avg
+        description: "Average of int_hourly's hourly available_bikes_avg across the day."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: available_bikes_min
+        description: "Lowest hourly available_bikes_avg observed that day."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: available_bikes_max
+        description: "Highest hourly available_bikes_avg observed that day."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: empty_slots_avg
+        description: "Average of int_hourly's hourly empty_slots_avg across the day."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: hours_observed
+        description: "Number of int_hourly rows (hours) that contributed to this day - low values mean a thin day (e.g. ingestion downtime)."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 1
+                max_value: 24
+      - name: hours_empty
+        description: "Hours that day where the station was fully empty (available_bikes_avg = 0) the whole hour."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+                max_value: 24
+      - name: hours_full
+        description: "Hours that day where the station was fully full (empty_slots_avg = 0) the whole hour."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+                max_value: 24
+
+  - name: fct_bike_trips
+    description: >
+      One row per detected trip: a bike observed at station A, then next observed
+      at a different station B. Grain: (bike_uid, start_ts).
+
+    columns:
+      - name: bike_uid
+        description: "Individual bike id, from citybik.es station.extra.bike_uids."
+        tests: [not_null]
+      - name: start_station_id
+        description: "Business key of the station the bike started this trip from."
+        tests: [not_null]
+      - name: end_station_id
+        description: "Business key of the station the bike was next observed at."
+        tests: [not_null]
+      - name: duration_minutes
+        description: "Minutes between the two observations - filtered to [1, 720] upstream."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 1
+                max_value: 720
+      - name: speed_kmh
+        description: "distance_km / (duration_minutes / 60) - filtered to <= 45 upstream (service van, not city riding)."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+                max_value: 45
+
+  - name: fct_bike_flow_hourly
+    description: >
+      Bikes rented (departed) and returned (arrived) per station, per hour, derived
+      from fct_bike_trips - each trip contributes exactly one rental count (bucketed
+      by start_ts) and one return count (bucketed by end_ts). Grain: (station_id,
+      aggregation_date, aggregation_hour).
+
+    tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - station_id
+              - aggregation_date
+              - aggregation_hour
+
+    columns:
+      - name: station_id
+        description: "Business key of the station, as assigned by citybik.es."
+        tests: [not_null]
+      - name: station_name
+        description: "Station display name, as assigned by citybik.es (via int_station_current)."
+      - name: aggregation_date
+        description: "Calendar date of the hourly bucket."
+        tests: [not_null]
+      - name: aggregation_hour
+        description: "Hour (0-23) of the hourly bucket."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+                max_value: 23
+      - name: bikes_rented
+        description: "Count of trips that started (bike departed) from this station in this hour."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: bikes_returned
+        description: "Count of trips that ended (bike arrived) at this station in this hour."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+
+  - name: fct_rebalancing_candidates
+    description: >
+      Daily net bike flow per station (fct_bike_flow_hourly rolled up to the day)
+      plus an illustrative is_rebalancing_candidate flag for days with heavy,
+      one-directional traffic (station mostly gives out or mostly receives bikes -
+      a signal that bikes need to be physically moved by a service van). The 0.6 /
+      10-move thresholds are a placeholder heuristic, not a calibrated business
+      rule - see the .sql file. Grain: (station_id, aggregation_date).
+
+    tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - station_id
+              - aggregation_date
+
+    columns:
+      - name: station_id
+        description: "Business key of the station, as assigned by citybik.es."
+        tests: [not_null]
+      - name: station_name
+        description: "Station display name, as assigned by citybik.es (via int_station_current)."
+      - name: aggregation_date
+        description: "Calendar date of the daily rollup."
+        tests: [not_null]
+      - name: bikes_rented
+        description: "Total trips started (departed) from this station that day."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: bikes_returned
+        description: "Total trips ended (arrived) at this station that day."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: net_flow
+        description: "bikes_returned - bikes_rented. Negative: station loses bikes over the day. Positive: station gains bikes."
+        tests: [not_null]
+      - name: total_moves
+        description: "bikes_rented + bikes_returned - total activity, used to avoid flagging low-traffic noise as imbalance."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: imbalance_ratio
+        description: "net_flow / total_moves, in [-1, 1]. -1 = all rentals (bleeding bikes), +1 = all returns (flooding with bikes), 0 = balanced."
+        tests:
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: -1
+                max_value: 1
+      - name: is_rebalancing_candidate
+        description: "True when total_moves >= 10 and abs(imbalance_ratio) >= 0.6 - placeholder heuristic, see .sql file."
+        tests: [not_null]
+
+  - name: rpt_station_activity_daily
+    description: >
+      Report: the 3 most and 3 least active stations per day, by total_moves (rentals +
+      returns) from fct_rebalancing_candidates, with the day flagged as working or not.
+      Only stations with at least one move that day are ranked. Ties broken by station_id.
+      Grain: (aggregation_date, ranking, activity_rank).
+
+    tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - aggregation_date
+              - ranking
+              - activity_rank
+
+    columns:
+      - name: aggregation_date
+        description: "Calendar date of the ranking."
+        tests: [not_null]
+      - name: is_working_day
+        description: "True when the date is neither a weekend nor a holiday (dim_dates)."
+        tests: [not_null]
+      - name: is_complete_day
+        description: "False for days without a snapshot in all 24 hours (current day, outages) - ranking not comparable."
+        tests: [not_null]
+      - name: ranking
+        description: "most_active or least_active."
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['most_active', 'least_active']
+      - name: activity_rank
+        description: "1 = most (or least) active station of the day."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 1
+                max_value: 3
+      - name: station_id
+        description: "Business key of the station, as assigned by citybik.es."
+        tests: [not_null]
+      - name: station_name
+        description: "Current station display name (via fct_rebalancing_candidates)."
+      - name: total_moves
+        description: "Trips started + trips ended at the station that day."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 1
+
+  - name: rpt_station_activity_top10
+    description: >
+      Report: the 10 most and 10 least active stations by average daily moves, separately
+      for working and non-working days, over complete days only (int_day_coverage).
+      avg_daily_moves = total moves / days_in_period, so days without trips count as 0. Only stations with at least one move in that day type
+      are ranked. Grain: (is_working_day, ranking, activity_rank).
+
+    tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - is_working_day
+              - ranking
+              - activity_rank
+
+    columns:
+      - name: is_working_day
+        description: "True = working days, False = weekends and holidays."
+        tests: [not_null]
+      - name: ranking
+        description: "most_active or least_active."
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['most_active', 'least_active']
+      - name: activity_rank
+        description: "1 = most (or least) active station for that day type."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 1
+                max_value: 10
+      - name: station_id
+        description: "Business key of the station, as assigned by citybik.es."
+        tests: [not_null]
+      - name: station_name
+        description: "Current station display name (via fct_rebalancing_candidates)."
+      - name: avg_daily_moves
+        description: "Total moves / days_in_period, rounded to 2 decimals."
+        tests: [not_null]
+      - name: active_days
+        description: "Days of this type on which the station had at least one move."
+        tests: [not_null]
+      - name: days_in_period
+        description: "All days of this type in the data - the denominator of avg_daily_moves."
+        tests: [not_null]

@@ -1,0 +1,43 @@
+version: 2
+
+models:
+  - name: stg_veturilo
+    description: >
+      One row per station per ingest snapshot (unnested from raw_nextbike.payload.
+      stations), not yet deduplicated to the latest state. Incremental merge on
+      station_snapshot_key, watermarked by loaded_at.
+
+    columns:
+      - name: station_snapshot_key
+        description: >
+          Surrogate row key: md5 of hash_payload + station_id. The merge unique_key -
+          these tests guard the 1:1 assumption merge relies on.
+        tests: [unique, not_null]
+      - name: hash_payload
+        description: "sha256 of the raw file this row came from - lineage back to raw_nextbike."
+        tests: [not_null]
+      - name: loaded_at
+        description: "Load-time watermark from raw_nextbike, one value per load batch."
+        tests: [not_null]
+      - name: station_id
+        description: "Business key of the station, as assigned by citybik.es."
+        tests: [not_null]
+      - name: station_name
+      - name: latitude
+      - name: longitude
+      - name: station_timestamp
+        description: >
+          citybik.es's per-snapshot timestamp, cast to TIMESTAMPTZ and truncated to
+          whole seconds. The source bug (both a numeric offset and a literal 'Z', e.g.
+          '...+00:00Z') is stripped here, in the parsed_timestamps CTE - see
+          storage.py::_parse_station_timestamp for the same fix on the Python side.
+      - name: available_bikes
+      - name: empty_slots
+      - name: slots_at_station
+        description: "Total docking slots at the station, cast from string via try_cast."
+      - name: bike_uids
+        description: "Array of individual bike ids currently docked at the station."
+      - name: ingest_date
+        description: "Snapshot date (event time) from the raw Hive partition."
+      - name: ingest_hour
+        description: "Snapshot hour (event time) from the raw Hive partition."

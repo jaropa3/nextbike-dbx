@@ -1,0 +1,49 @@
+version: 2
+
+sources:
+  - name: raw
+    # DuckDB-owy domyślny schemat nazywa się "main" (tak samo jak w dev target
+    # profiles.yml, gdzie nie jest explicit) - ale na Databricks dane ładuje
+    # scripts/export_raw_to_databricks.py do catalog/schema z dbt_project.yml
+    # (workspace.nextbike), nie do "main". Hardcoded "main" tutaj wskazywał na
+    # niewłaściwą (inną, puste/stale) tabelę workspace.main.raw_nextbike na
+    # targecie databricks - stąd "loaded_at cannot be resolved" mimo że
+    # loaded_at istnieje w prawdziwej, właściwej tabeli.
+    schema: "{{ 'main' if target.type == 'duckdb' else target.schema }}"
+    tables:
+      - name: raw_nextbike
+        description: >
+          Landing table for citybik.es network snapshots - one row per ingested file,
+          loaded by src/loader.py (not dbt). hash_payload is a sha256 of the raw file
+          bytes (UNIQUE) - the idempotency boundary for reloads. payload is the nested
+          STRUCT matching the source's own envelope (network.stations[]), unnested by
+          stg_veturilo.
+
+        config:
+          # loaded_at is the loader's own current_timestamp at INSERT time (load-time, not
+          # event-time) - a genuine high-water mark, no longer the ingest_date/ingest_hour
+          # proxy this used before: that was event-time (the snapshot's own timestamp), so
+          # a load that silently lagged behind real time would never have shown up as stale.
+          loaded_at_field: loaded_at
+          freshness:
+            # Illustrative thresholds, not a calibrated SLA - picked for "this would
+            # actually catch main.py/cron dying", not from a real operational target.
+            warn_after: {count: 2, period: hour}
+            error_after: {count: 6, period: hour}
+
+        columns:
+          - name: hash_payload
+            description: "sha256 of the raw file's bytes - one per distinct snapshot content."
+            tests: [not_null, unique]
+          - name: loaded_at
+            description: "Load-time watermark set by loader.py's INSERT (current_timestamp), not event-time - one value per load batch."
+            tests: [not_null]
+          - name: payload
+            description: "Raw network STRUCT as returned by citybik.es, column renamed from the source's own 'network' key so a future source-shape rename doesn't force a table rename too."
+            tests: [not_null]
+          - name: ingest_date
+            description: "Hive partition key from data/raw/ - the snapshot's own timestamp (network.stations[0].timestamp), not the load time."
+            tests: [not_null]
+          - name: ingest_hour
+            description: "Hive partition key from data/raw/ - hour component, same timestamp source as ingest_date."
+            tests: [not_null]

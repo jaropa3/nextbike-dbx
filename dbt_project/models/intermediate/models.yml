@@ -1,0 +1,217 @@
+version: 2
+
+models:
+  - name: int_hourly
+    description: >
+      One row per station per hour, aggregated (avg) from the raw per-snapshot
+      observations in stg_veturilo. Grain: (station_id, agregation_date, agregation_hour).
+      Hours with 20 or fewer snapshots (thin, unreliable average - e.g. an API gap)
+      are dropped entirely, not published with a low-confidence flag - see the
+      HAVING clause in the .sql file.
+
+    tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - station_id
+              - aggregation_date
+              - aggregation_hour
+
+    columns:
+      - name: station_id
+        description: "Business key of the station, as assigned by citybik.es."
+        tests: [not_null]
+      - name: station_name
+        description: "Station display name, as assigned by citybik.es."
+        tests: [not_null]
+      - name: aggregation_date
+        description: "Calendar date of the hourly aggregation (ingest_date from the source snapshot)."
+        tests: [not_null]
+      - name: aggregation_hour
+        description: "Hour (0-23) of the hourly aggregation (ingest_hour from the source snapshot)."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+                max_value: 23
+      - name: available_bikes_avg
+        description: "Average number of available bikes at the station across all snapshots in the hour."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: empty_slots_avg
+        description: "Average number of empty docking slots at the station across all snapshots in the hour."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: snapshots_in_hour
+        description: >
+          Number of raw snapshots that went into the hourly average. Always > 20 -
+          hours at or below that floor are filtered out by the model's HAVING
+          clause before they ever reach this table.
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 21
+                max_value: 60
+
+  - name: int_station_current
+    description: >
+      One row per station: its current unbroken run ("island") of unchanged
+      metadata from stg_veturilo, via a gaps-and-islands change-detection pass.
+      Source for dim_station (dbt snapshot / SCD2) - deliberately metadata-only,
+      no available_bikes/empty_slots, since those change on every poll.
+
+    columns:
+      - name: station_id
+        description: "Business key of the station, as assigned by citybik.es."
+        tests: [not_null, unique]
+      - name: station_name
+        description: "Station display name, as assigned by citybik.es."
+        tests: [not_null]
+      - name: latitude
+        description: "Station latitude, as assigned by citybik.es."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: -90
+                max_value: 90
+      - name: longitude
+        description: "Station longitude, as assigned by citybik.es."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: -180
+                max_value: 180
+      - name: slots_at_station
+        description: "Number of docking slots at the station."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: first_observed_at
+        description: >
+          station_timestamp of the earliest snapshot in the station's current
+          metadata island - the event-time start of the current state, fed to
+          snapshots/dim_station.yml as `updated_at` so dbt_valid_from reflects
+          when the ingest actually first saw this state.
+        tests: [not_null]
+
+  - name: stations_last_seen
+    description: >
+      Station freshness / health-check: one row per station_id with the
+      station_timestamp of its most recent observation, as of the last `dbt run`
+      (table, not a live view - see the .sql file for why). For a true real-time
+      check, use `dbt source freshness` on raw_nextbike instead. Deliberately
+      separate from dim_station - a dimension row only updates
+      when check_cols changes, so a "last seen" column there would freeze and lie
+      about freshness between real metadata changes.
+
+    columns:
+      - name: station_id
+        description: "Business key of the station, as assigned by citybik.es."
+        tests: [not_null, unique]
+      - name: last_seen_at
+        description: "station_timestamp of the most recent snapshot observed for this station_id, as of query time."
+        tests: [not_null]
+
+  - name: int_station_distances
+    description: >
+      Geodesic distance matrix between every pair of currently-active stations
+      (dbt_valid_to is null in dim_station), ~N*N rows. Table in DuckDB, not an
+      external file - a one-time, rarely-changing lookup, cheap to join against
+      instead of recomputing ST_Distance_Spheroid per trip in fct_bike_trips.
+
+    columns:
+      - name: start_station_id
+        description: "Business key of the origin station."
+        tests: [not_null]
+      - name: end_station_id
+        description: "Business key of the destination station."
+        tests: [not_null]
+      - name: distance_km
+        description: "Geodesic (WGS84 spheroid) distance in km; 0.0 for start_station_id = end_station_id."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+
+  - name: int_bike_states
+    description: >
+      One row per bike per raw snapshot: which station a given bike_uid was docked at,
+      via unnest(bike_uids) from stg_veturilo (wide array -> one row per bike).
+      Answers "which station was this bike at, at a given snapshot" - an intermediate
+      step for a future fct_bike_* model, not an hourly aggregate itself. Not
+      deduplicated per hour: if several raw snapshots land in the same ingest_hour,
+      the same bike_uid appears once per snapshot, not once per hour. Incremental merge
+      on bike_state_key, watermarked by loaded_at.
+
+    columns:
+      - name: bike_state_key
+        description: >
+          Surrogate row key: md5 of hash_payload + bike_uid. The merge unique_key - these
+          tests guard the 1:1 assumption merge relies on (a bike is in one place per snapshot).
+        tests: [unique, not_null]
+      - name: hash_payload
+        description: "sha256 of the raw file this row came from - lineage back to raw_nextbike."
+        tests: [not_null]
+      - name: loaded_at
+        description: "Load-time watermark from raw_nextbike, one value per load batch."
+        tests: [not_null]
+      - name: station_id
+        description: "Business key of the station the bike was docked at, as assigned by citybik.es."
+        tests: [not_null]
+      - name: station_name
+        description: "Station display name, as assigned by citybik.es."
+        tests: [not_null]
+      - name: ingest_date
+        description: "Calendar date of the raw snapshot (ingest_date from the source)."
+        tests: [not_null]
+      - name: ingest_hour
+        description: "Hour (0-23) of the raw snapshot (ingest_hour from the source)."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+                max_value: 23
+      - name: station_timestamp
+        description: >
+          Second/minute-grain timestamp of the raw snapshot - needed for correct
+          ORDER BY in fct_bike_trips' lead() (ingest_hour's grain is too coarse;
+          several snapshots can land in the same hour).
+        tests: [not_null]
+      - name: bike_uid
+        description: "Numeric bike identifier, one row per element of the station's bike_uids array."
+        tests: [not_null]
+
+  - name: int_day_coverage
+    description: >
+      One row per date with snapshot data: how many of its 24 hours have at least one
+      snapshot, and whether the day is complete (all 24). Flags both the running current
+      day and outage days. Grain: observation_date.
+    columns:
+      - name: observation_date
+        description: "Calendar date in the dbt session timezone, same axis as aggregation_date in the marts."
+        tests: [unique, not_null]
+      - name: hours_observed
+        description: "Distinct hours with at least one snapshot."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 1
+                max_value: 24
+      - name: is_complete_day
+        description: "True when hours_observed = 24."
+        tests: [not_null]

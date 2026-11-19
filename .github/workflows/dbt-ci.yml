@@ -1,0 +1,20 @@
+name: dbt-ci
+
+on:
+  pull_request:
+    paths:
+      - "dbt_project/**"
+
+jobs:
+  dbt-parse:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dbt_project
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+      - run: uv sync
+      - run: uv run dbt deps
+      - run: uv run dbt parse
+      - run: uv run dbt compile

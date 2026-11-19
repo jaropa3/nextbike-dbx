@@ -1,0 +1,14 @@
+version: 2
+
+seeds:
+  - name: holidays
+    description: >
+      Polish public holidays. Hand-maintained reference data (same reasoning as
+      vehicle_types/cities in rowery_miejskie_Nextbike_dbt_project: a handful of rows
+      that change on a known yearly schedule do not justify an ingest pipeline - the
+      list's history is the git history of this CSV).
+    columns:
+      - name: date
+        tests: [not_null, unique]
+      - name: name
+        tests: [not_null]

@@ -1,0 +1,38 @@
+# Ordered cheapest -> most expensive, so a commit fails as early as possible.
+# Run the same hooks in CI (`pre-commit run --all-files`) - local hooks can be skipped with --no-verify.
+repos:
+  # Block .env files - .gitignore alone is not enough (`git add -f`, a renamed .env.prod, a new subfolder).
+  - repo: local
+    hooks:
+      - id: no-env-files
+        name: Block .env files (use .env.example for templates)
+        language: fail
+        entry: ".env files must never be committed - put secrets in .env (gitignored) and keys in .env.example"
+        files: '(^|/)\.env(\..+)?$'
+        exclude: '\.env\.example$'
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-added-large-files   # catches a stray .duckdb / .parquet / raw JSON dump
+        args: ["--maxkb=1024"]
+      - id: detect-private-key
+      - id: check-merge-conflict
+      - id: check-yaml
+        exclude: '^dbt_project/'      # dbt YAML may contain Jinja that is not valid plain YAML
+      - id: check-toml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+
+  # Pinned to the ruff version in uv.lock, so the hook and `uv run ruff` agree.
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.3
+    hooks:
+      - id: ruff-format
+      - id: ruff-check
+        args: ["--fix"]
