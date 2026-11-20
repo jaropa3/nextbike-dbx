@@ -27,3 +27,14 @@ variable "lambda_zip_path" {
   type        = string
   default     = "../build/ingest_lambda.zip"
 }
+
+variable "databricks_uc_master_role_arn" {
+  description = "Databricks-owned Unity Catalog master role allowed to assume our storage credential role."
+  type        = string
+  default     = "arn:aws:iam::<databricks-aws-account-id>:role/unity-catalog-prod-UCMasterRole-<suffix>"
+}
+
+variable "databricks_external_id" {
+  description = "External ID shown by Databricks when creating the storage credential (your Databricks account ID)."
+  type        = string
+}

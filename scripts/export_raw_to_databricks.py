@@ -46,7 +46,9 @@ TARGET_TABLE = "workspace.nextbike.raw_nextbike"
 SOURCE_TABLE = "raw_nextbike"
 
 
-def export_to_parquet(duckdb_path: Path, export_path: Path, table: str = SOURCE_TABLE) -> int:
+def export_to_parquet(
+    duckdb_path: Path, export_path: Path, table: str = SOURCE_TABLE
+) -> int:
     """Export `table` to Parquet. Atomic write (tmp file + rename) so a crash
     mid-COPY never leaves a half-written file at the real export path."""
     export_path.parent.mkdir(parents=True, exist_ok=True)
@@ -66,7 +68,10 @@ def upload_to_volume(local_path: Path, volume_path: str, host: str, token: str) 
     with local_path.open("rb") as f:
         client.files.upload(volume_path, f, overwrite=True)
     logger.info(
-        "upload: path=%s size_bytes=%d -> %s", local_path, local_path.stat().st_size, volume_path
+        "upload: path=%s size_bytes=%d -> %s",
+        local_path,
+        local_path.stat().st_size,
+        volume_path,
     )
 
 
@@ -86,16 +91,20 @@ def upload_to_volume(local_path: Path, volume_path: str, host: str, token: str) 
 def load_into_table(
     volume_path: str, target_table: str, host: str, http_path: str, token: str
 ) -> int:
-    with sql.connect(server_hostname=host, http_path=http_path, access_token=token) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                f"""
+    with (
+        sql.connect(
+            server_hostname=host, http_path=http_path, access_token=token
+        ) as conn,
+        conn.cursor() as cur,
+    ):
+        cur.execute(
+            f"""
                 CREATE OR REPLACE TABLE {target_table}
                 AS SELECT * FROM read_files('{volume_path}', format => 'parquet')
                 """
-            )
-            cur.execute(f"select count(*) from {target_table}")
-            (row_count,) = cur.fetchone()
+        )
+        cur.execute(f"select count(*) from {target_table}")
+        (row_count,) = cur.fetchone()
     logger.info("load: table=%s rows=%d", target_table, row_count)
     return row_count
 
@@ -106,9 +115,13 @@ def run() -> None:
 
     export_to_parquet(DUCKDB_PATH, EXPORT_PATH)
     upload_to_volume(EXPORT_PATH, VOLUME_PATH, DATABRICKS_HOST, token)
-    load_into_table(VOLUME_PATH, TARGET_TABLE, DATABRICKS_HOST, DATABRICKS_HTTP_PATH, token)
+    load_into_table(
+        VOLUME_PATH, TARGET_TABLE, DATABRICKS_HOST, DATABRICKS_HTTP_PATH, token
+    )
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s"
+    )
     run()

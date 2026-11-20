@@ -19,12 +19,13 @@ contract (citybik.es's response shape) but no shared infrastructure worth coupli
 ## What exists here
 
 ```
-aws/
+infra/aws/
   terraform/           # IaC - local tfstate on disk (gitignored), no remote backend
     provider.tf         #   (deliberate for a solo project - see trade-offs below)
     variables.tf
     main.tf
     outputs.tf
+    terraform.tfvars.example  #   copy to terraform.tfvars (gitignored) - databricks_external_id
   lambda/
     lambda_handler.py   # the Lambda's own code (self-contained, see above)
     requirements.txt    # requests + pydantic + pydantic-settings (boto3 excluded -

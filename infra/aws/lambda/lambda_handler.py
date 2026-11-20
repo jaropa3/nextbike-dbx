@@ -69,7 +69,9 @@ def _parse_station_timestamp(raw: str) -> datetime:
 
 
 def handler(event, context):
-    r = requests.get(settings.nextbike_api_url, timeout=settings.request_timeout_seconds)
+    r = requests.get(
+        settings.nextbike_api_url, timeout=settings.request_timeout_seconds
+    )
     r.raise_for_status()
     payload = r.json()
 

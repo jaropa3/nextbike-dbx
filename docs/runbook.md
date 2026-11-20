@@ -20,13 +20,45 @@ TODO
 - **Akcja:** `cd dbt_project && uv run dbt build --select <model>+ --full-refresh` (z `--target databricks` dla chmury).
 - **Weryfikacja:** zwykły `uv run dbt build --select <model>` przechodzi.
 
+### Godzinowy job Databricks pada: `CF_PATH_DOES_NOT_EXIST_FOR_READ_FILES`
+- **Diagnoza:** job czyta tylko foldery `ingest_hour=` bieżącej i poprzedniej godziny. Brak folderu
+  oznacza, że Lambda nic nie zapisała w tej godzinie, więc to objaw awarii ingestu, a nie loadu.
+  Sprawdź Lambdę: `aws logs tail /aws/lambda/nextbike-duckdb-ingest --since 3h`
+  i folder: `aws s3 ls s3://nextbike-duckdb-raw-915238109570/ingest_date=YYYY-MM-DD/`.
+- **Akcja:** napraw Lambdę (najczęściej API citybik.es albo timeout). Retry joba nic nie da, dopóki folderu
+  nie ma. Gdy Lambda znowu zapisuje, a przerwa trwała dłużej niż 2h, zrób backfill (sekcja niżej).
+- **Weryfikacja:** następny zaplanowany run ma status `SUCCESS` (Workflows → Jobs → Runs).
+
 ## Re-run / replay
-TODO - sprawdzić idempotencję przed ponownym uruchomieniem.
+
+### Backfill dnia z S3 do `raw_nextbike` (Databricks)
+- **Kiedy:** job był spauzowany albo padał dłużej niż 2h. Okno joba (bieżąca + poprzednia godzina)
+  nie nadrabia przerw samo, więc starsze godziny nigdy nie zostaną wczytane automatycznie.
+- **Diagnoza:** porównaj liczbę plików w S3 z liczbą wierszy w tabeli dla danego dnia:
+  `aws s3 ls s3://nextbike-duckdb-raw-915238109570/ingest_date=YYYY-MM-DD/ --recursive | wc -l`
+  vs `select count(*) from workspace.nextbike.raw_nextbike where ingest_date = 'YYYY-MM-DD'`.
+  Różnica > 0 = brakujące pliki.
+- **Komenda:** SQL Editor → nowe query (nie edytuj query podpiętego pod job) → wklej
+  `infra/databricks/sql/backfill_raw_nextbike.sql` → parametry `schema` (literał z
+  `infra/databricks/variables.tf`) i `backfill_date` → Run. Raz na każdy brakujący dzień.
+  Najpierw odpauzuj job, dopiero potem backfill. Odwrotna kolejność zostawia lukę.
+- **Bezpieczne do powtórzenia:** tak. Insert-only `MERGE` po `hash_payload`, więc ponowny run
+  tego samego dnia wstawia 0 wierszy i nakładanie się z godzinami wczytanymi przez job nic nie psuje.
+- **Weryfikacja:** obie liczby z diagnozy są równe (dla bieżącego dnia z dokładnością do ostatnich minut,
+  które wczyta następny run joba). Potem `dbt build`, bo backfillowane wiersze mają świeży `loaded_at`,
+  więc `stg_veturilo` je podchwyci.
+- **Wyjątek:** 2026-11-07 ma w tabeli więcej wierszy niż plików w S3. Godziny 7-14 pochodzą z lokalnego
+  `src/main.py ingest` sprzed Lambdy, więc S3 nie jest pełnym źródłem do odtworzenia tego dnia.
 
 ## Escalation path
 TODO (projekt jednoosobowy - n/a)
 
 ## Czego NIE robić
+
+### Nie odpalaj ponownie `scripts/export_raw_to_databricks.py`
+- **Dlaczego:** robi `CREATE OR REPLACE TABLE` z lokalnego DuckDB. Skasowałby wszystko, co wstawił
+  godzinowy job i backfill, i zastąpił to starszą lokalną kopią. To była jednorazowa migracja.
+- **Zamiast tego:** brakujące dane z S3 uzupełniaj backfillem (sekcja Re-run / replay).
 
 ### Nie puszczaj zwykłego `dbt run` po przeładowaniu `raw_nextbike` od zera
 - **Dlaczego:** `DROP` + ponowny load z `data/raw/processed/` nadaje wszystkim wierszom nowy `loaded_at`.

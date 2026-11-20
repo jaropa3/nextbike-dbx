@@ -5,6 +5,7 @@ Dlaczego osobny krok, a nie prosto do bazy:
   czytasz ten plik, nie odpytujesz źródła drugi raz.
 - audit trail - surowe dane można re-processować, jeśli zmieni się logika parsowania.
 """
+
 import json
 import logging
 import shutil
@@ -37,6 +38,7 @@ def save_raw(payload: dict, raw_data_dir: Path) -> Path:
         json.dump(payload, f, ensure_ascii=False)
     return final_path
 
+
 def mark_processed(raw_file: Path, processed_data_dir: Path) -> None:
     """Move a raw file out of pending/ once it's been loaded to the destination,
     preserving its ingest_date=/ingest_hour= partition - not stamping a new
@@ -59,4 +61,3 @@ def mark_processed(raw_file: Path, processed_data_dir: Path) -> None:
             empty_dir.rmdir()
         else:
             break
-

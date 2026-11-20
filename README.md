@@ -42,10 +42,10 @@ TODO: krótki opis przepływu danych (bronze -> silver -> gold), patrz [docs/arc
 DuckDB zawsze zwraca "goły" TIMESTAMP, bez strefy. Skoro Twój updated_at: first_observed_at jest TIMESTAMPTZ, ten mismatch będzie się pojawiał zawsze — to nie do naprawienia przez refresh.
  Gdy naiwny TIMESTAMP z snapshot_get_time() trafia do kolumny TIMESTAMPTZ, DuckDB dorzuca strefę sesji, w której akurat działa dbt snapshot — czyli jeśli kiedyś odpalisz to z kontenera CI/AWS z inną domyślną strefą niż lokalnie, ten konkretny timestamp "usunięcia stacji" przesunie się o godziny względem tego, co zapisałbyś lokalnie. To jest dokładnie "działa lokalnie, inaczej w chmurze" z Twoich reguł.
 Standardowa poprawka: wymusić TimeZone='UTC' dla sesji DuckDB (hook on-run-start w dbt_project.yml, zgodnie z Twoją zasadą "czas w UTC").
-------------------------- 
+-------------------------
 standardowe rozwiązanie w realnej pracy: jeśli widok jest kosztowny i ma wielu konsumentów (testy + downstream modele), materializuje się go jako table ({{ config(materialized='table') }}), płacąc koszt raz na dbt run, a nie N razy na każde zapytanie.
 ----------------------------
-rezygnuje station.extra.uid i station.extra.number... celowo nie dociągane do modelu, bo nic z niego nie krozysta (KISS) ... to pola z API citybik.es - dla sieci oparte na Nextbike (jak Veturilo) to numer stacji używany w systemie/aplikacji Nextbike (ten, który widzisz na fizycznej stacji albo w ich appce), odrębny od station_id 
+rezygnuje station.extra.uid i station.extra.number... celowo nie dociągane do modelu, bo nic z niego nie krozysta (KISS) ... to pola z API citybik.es - dla sieci oparte na Nextbike (jak Veturilo) to numer stacji używany w systemie/aplikacji Nextbike (ten, który widzisz na fizycznej stacji albo w ich appce), odrębny od station_id
 -----------------------------
 konwencja "staging = view" (którą masz w wielu dbt style guide'ach) zakłada, że staging to lekki pass-through. Tutaj stg_veturilo robi realną, kosztowną transformację (UNNEST + parsing), nie tylko SELECT kolumn — to złamanie założenia, na którym stoi ta konwencja. Konwencje są dobre, dopóki trzymają się swoich założeń; gdy model w stagingu faktycznie coś "robi" (nie tylko przemianowuje kolumny), warto zapytać, czy wciąż powinien być widokiem.
 -----------------------------
@@ -81,7 +81,7 @@ To, czego tu trzeba, to nie zamiana nazwy funkcji 1:1, a inna formuła: wzór Ha
 
 To jest w zasadzie ciekawszy kawałek SQL niż dotychczasowe poprawki (prawdziwa formuła matematyczna, nie tylko zamiana słowa-klucza) — chcesz spróbować napisać wariant Haversine dla Databricksa sam (zostawiam st_distance_spheroid dla DuckDB nietknięte, dopisać {% else %} z formułą)
 ----------------------------------------------
-w dim_date dla databricks extract(dow) to nie błąd składni, a inna semantyka tej samej nazwy funkcji 
+w dim_date dla databricks extract(dow) to nie błąd składni, a inna semantyka tej samej nazwy funkcji
 ----------------------------------------------
 DO ZWERYFIKOWANIA !!!
 "w produkcji zrobiłbym to przez External Location + Auto Loader; tutaj boto3-bridge, bo Free Edition nie dawał dostępu do konfiguracji Storage Credentials dla zewnętrznego konta AWS"
@@ -124,9 +124,18 @@ nie ma lock-inu: dane zostają u Ciebie nawet po odejściu od Databricksa;
 koszty storage i transferu widzisz na rachunku AWS;
 governance zostaje w UC, bo ludzie dalej używają ścieżki /Volumes/... z grantami, a IAM ma tylko rola Databricksa.
 ------------------------------------------------
-TODO. 
+Job w Databricks Workflows ... Workflows (lewy pasek) → Jobs → Create Job.
+W przeciwieństwie do lokalnego pull_from_s3.py + data/raw/state.json (gdzie sam musiałeś zbudować kursor last_pulled_s3_key, bo samo kopiowanie plików z S3 nie ma żadnej wbudowanej idempotencji), COPY INTO ma to wbudowane:
+
+"COPY INTO is retryable and idempotent — files in the source location that have already been loaded are skipped on subsequent runs."
+
+Stan trzyma w metadanych powiązanych z tabelą docelową (nie w checkpoincie, który musiałbyś wskazać jak w Auto Loaderze) 
+------------------------------------------------
+sprawdzic katalog aws i uproscic go do minimum... dodac IEM role
+TODO.
 zalozyc repo na gicie
 zobaczy projekt na githubie. ocenic czy cos jeszcze z niego potrzebuje, moze jakies inspiracje
 nauka databricks.
 zbudowac caly pipeline API → S3 → databricks (Auto Loader) → dbt → wizualizacja (power BI connecor z dbx)
+ingest z api przez eventbridge na aws co minute do bucketu na s3 -> tworzymy role IAM na aws dla bucketu s3 -> dbx catalog, create credencial, create an external location, 
 sprzawdzic jak działa CDC i architektura event-driven IRL

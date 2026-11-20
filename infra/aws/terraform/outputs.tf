@@ -13,3 +13,7 @@ output "lambda_function_arn" {
 output "schedule_name" {
   value = aws_scheduler_schedule.ingest_every_minute.name
 }
+
+output "databricks_uc_role_arn" {
+  value = aws_iam_role.databricks_uc.arn
+}

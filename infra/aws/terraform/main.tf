@@ -145,3 +145,82 @@ resource "aws_scheduler_schedule" "ingest_every_minute" {
     role_arn = aws_iam_role.scheduler_invoke.arn
   }
 }
+
+# --- Databricks Unity Catalog storage credential role ------------------------
+# Created in the console first (Databricks "storage credential" wizard), then
+# brought under Terraform via the import blocks below.
+
+locals {
+  databricks_uc_role_name = "databricks_unity_catalog_role"
+}
+
+data "aws_iam_policy_document" "databricks_uc_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type = "AWS"
+      # Self-reference is required by Databricks ("self-assuming role"). Built from
+      # the name, not aws_iam_role.databricks_uc.arn, to avoid a dependency cycle.
+      identifiers = [
+        "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/${local.databricks_uc_role_name}",
+        var.databricks_uc_master_role_arn,
+      ]
+    }
+    # External ID guards against the confused-deputy problem: only our Databricks
+    # account can make the UC master role assume this one.
+    condition {
+      test     = "StringEquals"
+      variable = "sts:ExternalId"
+      values   = [var.databricks_external_id]
+    }
+  }
+}
+
+resource "aws_iam_role" "databricks_uc" {
+  name               = local.databricks_uc_role_name
+  description        = "Allows S3 to call AWS services on your behalf."
+  assume_role_policy = data.aws_iam_policy_document.databricks_uc_assume.json
+}
+
+# Scoped to the raw bucket only - not Resource: "*".
+data "aws_iam_policy_document" "databricks_uc" {
+  statement {
+    actions = [
+      "s3:GetObject",
+      "s3:PutObject",
+      "s3:DeleteObject",
+      "s3:ListBucket",
+      "s3:GetBucketLocation",
+      "s3:ListBucketMultipartUploads",
+      "s3:ListMultipartUploadParts",
+      "s3:AbortMultipartUpload",
+    ]
+    resources = [
+      "${aws_s3_bucket.raw.arn}/*",
+      aws_s3_bucket.raw.arn,
+    ]
+  }
+
+  statement {
+    actions   = ["sts:AssumeRole"]
+    resources = ["arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/${local.databricks_uc_role_name}"]
+  }
+}
+
+resource "aws_iam_role_policy" "databricks_uc" {
+  name   = "databricks_unity_catalog_policy"
+  role   = aws_iam_role.databricks_uc.id
+  policy = data.aws_iam_policy_document.databricks_uc.json
+}
+
+# One-off: adopt the console-created resources into state. Safe to delete after
+# the first successful apply (import blocks are no-ops once the address is in state).
+import {
+  to = aws_iam_role.databricks_uc
+  id = "databricks_unity_catalog_role"
+}
+
+import {
+  to = aws_iam_role_policy.databricks_uc
+  id = "databricks_unity_catalog_role:databricks_unity_catalog_policy"
+}

@@ -23,10 +23,17 @@ def run_ingest() -> None:
     try:
         response = ingest(settings.nextbike_api_url)
         final_path = save_raw(response, settings.pending_raw_data_dir)
-    except (requests.RequestException, pydantic.ValidationError, EmptyNetworkResponseError):
+    except (
+        requests.RequestException,
+        pydantic.ValidationError,
+        EmptyNetworkResponseError,
+    ):
         # Nothing to retry/fallback to here - log so the failure lands in the daily
         # log file too, not just stderr's traceback, then let it crash (fail fast).
-        logger.exception("ingestion run: failed after duration_seconds=%.2f", time.monotonic() - start)
+        logger.exception(
+            "ingestion run: failed after duration_seconds=%.2f",
+            time.monotonic() - start,
+        )
         raise
 
     station_count = len(response["network"]["stations"])
@@ -41,7 +48,9 @@ def run_ingest() -> None:
 def run_load() -> None:
     settings.duckdb_path.parent.mkdir(parents=True, exist_ok=True)
     with duckdb.connect(str(settings.duckdb_path)) as con:
-        load_pending_files(con, settings.pending_raw_data_dir, settings.processed_raw_data_dir)
+        load_pending_files(
+            con, settings.pending_raw_data_dir, settings.processed_raw_data_dir
+        )
 
 
 def run_init_db() -> None:

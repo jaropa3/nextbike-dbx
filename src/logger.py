@@ -43,7 +43,9 @@ def configure_logging(level: int = logging.INFO) -> None:
     # One file per UTC day, opened lazily (`delay=True`): runs on the same day append to a
     # single file, and a process that never logs does not leave an empty file behind.
     file_handler = logging.FileHandler(
-        LOG_DIR / f"pipeline_{datetime.now(UTC):%Y-%m-%d}.log", delay=True, encoding="utf-8"
+        LOG_DIR / f"pipeline_{datetime.now(UTC):%Y-%m-%d}.log",
+        delay=True,
+        encoding="utf-8",
     )
     stream_handler = logging.StreamHandler(sys.stdout)
     for handler in (stream_handler, file_handler):
