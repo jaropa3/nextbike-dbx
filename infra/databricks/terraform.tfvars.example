@@ -1,0 +1,3 @@
+warehouse_id    = "<sql-warehouse-id>"
+raw_bucket_name = "nextbike-duckdb-raw-<aws-account-id>"
+alert_emails    = ["you@example.com"]

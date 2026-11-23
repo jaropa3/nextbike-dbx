@@ -16,6 +16,14 @@ terraform {
 
 provider "aws" {
   region = var.aws_region
+  # Applied to every AWS resource in this stack - no per-resource tag blocks to forget.
+  default_tags {
+    tags = {
+      Environment = "dev"
+      Owner       = "jarek"
+      Project     = var.project_name
+    }
+  }
 }
 
 data "aws_caller_identity" "current" {}

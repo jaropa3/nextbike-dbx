@@ -1,11 +1,13 @@
 -- Manual backfill of one whole ingest_date from S3 into raw_nextbike (run per day, by hand).
+-- Deployed by Terraform as the saved query "nextbike_backfill_raw" - table and bucket names are
+-- rendered by templatefile() at apply time, so open that query in the SQL Editor instead of pasting this file.
 -- Use when the hourly job missed more than its 2h window (job paused/failed, Lambda outage).
 -- Same idempotent insert-only MERGE as merge_raw_nextbike.sql, so overlapping with hours the
 -- job already loaded is safe; re-running the same day inserts 0 rows.
 -- read_files() on the day folder recurses into its ingest_hour= subfolders, so the hour is
 -- taken from the file path - there is no :trigger_ts here.
 -- Parameters: :schema (same literal as the hourly query), :backfill_date ('YYYY-MM-DD').
-MERGE INTO workspace.nextbike.raw_nextbike AS target
+MERGE INTO ${raw_table} AS target
 USING (
   SELECT
     sha2(cast(value as binary), 256) AS hash_payload,
@@ -13,7 +15,7 @@ USING (
     cast(:backfill_date as date) AS ingest_date,
     cast(regexp_extract(_metadata.file_path, 'ingest_hour=([0-9]+)', 1) as bigint) AS ingest_hour
   FROM read_files(
-    concat('s3://nextbike-duckdb-raw-915238109570/ingest_date=', :backfill_date, '/'),
+    concat('s3://${raw_bucket_name}/ingest_date=', :backfill_date, '/'),
     format => 'text', wholetext => true
   )
 ) AS source

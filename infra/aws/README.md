@@ -19,13 +19,11 @@ contract (citybik.es's response shape) but no shared infrastructure worth coupli
 ## What exists here
 
 ```
-infra/aws/
-  terraform/           # IaC - local tfstate on disk (gitignored), no remote backend
-    provider.tf         #   (deliberate for a solo project - see trade-offs below)
-    variables.tf
-    main.tf
-    outputs.tf
-    terraform.tfvars.example  #   copy to terraform.tfvars (gitignored) - databricks_external_id
+infra/aws/              # ingest only - Databricks access (IAM role) lives in infra/databricks
+  provider.tf           # IaC - local tfstate on disk (gitignored), no remote backend
+  variables.tf          #   (deliberate for a solo project - see trade-offs below)
+  main.tf
+  outputs.tf
   lambda/
     lambda_handler.py   # the Lambda's own code (self-contained, see above)
     requirements.txt    # requests + pydantic + pydantic-settings (boto3 excluded -
@@ -43,7 +41,7 @@ infra/aws/
    nor a `zip` binary exists in this shell - `uv` and `python3 -m zipfile` do the
    same job without new system dependencies.
 2. `terraform init && terraform plan -out=tfplan && terraform apply tfplan` from
-   `terraform/`.
+   this folder (then `terraform/`; flattened on 2026-11-23).
 3. Manual smoke test: `aws lambda invoke --function-name nextbike-duckdb-ingest
    --payload '{}' out.json`, then `aws s3 ls s3://<bucket>/ --recursive` to confirm
    the object actually landed - mirrors the "Pierwszy test" step from the original
@@ -86,7 +84,6 @@ this one bucket's objects (not `Resource: "*"`), and the Scheduler's role can on
 
 ```bash
 ./package.sh                           # rebuild the zip after any handler change
-cd terraform
 terraform plan -out=tfplan
 terraform apply tfplan
 
@@ -102,18 +99,16 @@ terraform destroy
 
 - **Billing alert/budget** - skipped on request this round. Cost at 1 req/min is
   roughly $0.3-0.5/month (S3 PUT requests + growing storage; EventBridge
-  Scheduler itself is free under 14M invocations/month) - see chat for the
-  breakdown. Add a budget before leaving this running unattended for a long time;
+  Scheduler itself is free under 14M invocations/month). Add a budget before leaving this running unattended for a long time;
   the only thing that grows unboundedly here is S3 storage, since nothing
   currently expires old objects.
 - **Remote Terraform state/locking** - local `terraform.tfstate` on disk
   (gitignored - it contains real ARNs/account data, never commit it). Only
   worth the S3-backend complexity once a second person or CI applies against
   the same state.
-- **A Lambda-side loader into DuckDB** - this only lands files in S3, the same
-  role as the local pipeline's `data/raw/pending/` landing zone. Nothing
-  downstream reads them yet; that's the same pending/processed-boundary problem
-  the local pipeline already has, just with S3 keys instead of local paths.
+- **A Lambda-side loader** - this stack only lands files in S3 (the cloud
+  `data/raw/pending/`). Two consumers read them: `scripts/pull_from_s3.py` (local
+  DuckDB) and the hourly Databricks loader job (`infra/databricks/`).
 - **Object lifecycle/expiration on the bucket** - only `AbortIncompleteMultipartUpload`
   is configured. A real retention rule (e.g. transition to Glacier or expire after
   N days) is a TODO once there's an actual downstream consumer deciding what "safe

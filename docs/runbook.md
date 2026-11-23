@@ -29,18 +29,33 @@ TODO
   nie ma. Gdy Lambda znowu zapisuje, a przerwa trwała dłużej niż 2h, zrób backfill (sekcja niżej).
 - **Weryfikacja:** następny zaplanowany run ma status `SUCCESS` (Workflows → Jobs → Runs).
 
+### `terraform plan/apply` w `infra/databricks`: `default auth: cannot configure default credentials`
+- **Objaw:** provider Databricks nie ma czym się uwierzytelnić (ang. authentication), zwykle w nowym terminalu.
+- **Diagnoza:** `ls -l ~/.databrickscfg` (ma istnieć, `-rw-------`) i `env | grep ^DATABRICKS_` (zmienne mają pierwszeństwo przed profilem).
+  Plik `.env` **nie** jest źródłem dla Terraforma, czyta go tylko kod Pythona.
+- **Komenda:** uzupełnij `~/.databrickscfg` sekcją `[DEFAULT]` z `host` i `token`, potem `chmod 600 ~/.databrickscfg`.
+  Nie dopisuj `host` do bloku `provider "databricks"`: w wersji 1.145 jawny `host` blokował wczytanie profilu `DEFAULT`.
+- **Weryfikacja:** `terraform -chdir=infra/databricks plan` dochodzi do linii `Plan: ...`.
+
+### dbt na Databricks: `assert_raw_nextbike_previous_day_complete` zwraca 1 wiersz (godzina 23)
+- Symptom: codziennie `Got 1 result` w nocnym `nextbike_daily_dbt`, następnego dnia dane są kompletne.
+- Diagnoza: job dbt rusza o 00:00:25 UTC (zimą), a loader o :27 dociąga resztę godziny 23. To wyścig harmonogramów, nie dziura w danych.
+- Komenda: `cd dbt_project && uv run dbt show --target databricks --inline "select ingest_date, ingest_hour, count(*) n from {{ source('raw','raw_nextbike') }} where ingest_date = cast({{ dbt.dateadd('day', -1, 'current_date') }} as date) group by 1,2 order by 2"`
+- Weryfikacja: każda godzina ma ok. 60 wierszy, a godzina 23 też (po 00:27 UTC). Jeśli brakuje innej godziny, to prawdziwa dziura i trzeba zrobić backfill (sekcja niżej).
+
 ## Re-run / replay
 
 ### Backfill dnia z S3 do `raw_nextbike` (Databricks)
 - **Kiedy:** job był spauzowany albo padał dłużej niż 2h. Okno joba (bieżąca + poprzednia godzina)
   nie nadrabia przerw samo, więc starsze godziny nigdy nie zostaną wczytane automatycznie.
 - **Diagnoza:** porównaj liczbę plików w S3 z liczbą wierszy w tabeli dla danego dnia:
-  `aws s3 ls s3://nextbike-duckdb-raw-915238109570/ingest_date=YYYY-MM-DD/ --recursive | wc -l`
+  `aws s3 ls s3://$(terraform -chdir=infra/aws output -raw raw_bucket_name)/ingest_date=YYYY-MM-DD/ --recursive | wc -l`
   vs `select count(*) from workspace.nextbike.raw_nextbike where ingest_date = 'YYYY-MM-DD'`.
   Różnica > 0 = brakujące pliki.
-- **Komenda:** SQL Editor → nowe query (nie edytuj query podpiętego pod job) → wklej
-  `infra/databricks/sql/backfill_raw_nextbike.sql` → parametry `schema` (literał z
-  `infra/databricks/variables.tf`) i `backfill_date` → Run. Raz na każdy brakujący dzień.
+- **Komenda:** SQL Editor → zapisane query `nextbike_backfill_raw` (wdrażane przez Terraform z
+  `infra/databricks/sql/backfill_raw_nextbike.sql`, parametr `schema` już ustawiony) → wpisz
+  `backfill_date` (`YYYY-MM-DD`) → Run. Raz na każdy brakujący dzień. Nie wklejaj pliku `.sql`
+  ręcznie - to szablon (`templatefile()`), nazwy tabeli i bucketu wstawia Terraform.
   Najpierw odpauzuj job, dopiero potem backfill. Odwrotna kolejność zostawia lukę.
 - **Bezpieczne do powtórzenia:** tak. Insert-only `MERGE` po `hash_payload`, więc ponowny run
   tego samego dnia wstawia 0 wierszy i nakładanie się z godzinami wczytanymi przez job nic nie psuje.

@@ -1,0 +1,14 @@
+# Shared by every Terraform stack under infra/.
+**/.terraform/
+*.tfstate
+*.tfstate.backup
+# Account-specific values (external IDs, workspace URL) - see *.tfvars.example.
+*.tfvars
+!*.tfvars.example
+# Saved plan files embed variable values and resource data, like state does.
+tfplan
+*.tfplan
+# Lambda build output (package.sh) - zip + installed deps.
+aws/build/
+# .terraform.lock.hcl IS committed - it pins provider versions for reproducible
+# installs, unlike .terraform/ (cached binaries) or *.tfstate (real resource data).
