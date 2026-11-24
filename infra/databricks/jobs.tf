@@ -129,9 +129,9 @@ resource "databricks_job" "nextbike_daily_dbt" {
     branch   = var.dbt_git_branch
   }
 
-  # 01:00:25 Warsaw time - after the hourly loader has landed the last hour of the day.
+  # 01:30:00 Warsaw time - after the hourly loader has landed the last hour of the day.
   schedule {
-    quartz_cron_expression = "25 0 1 * * ?"
+    quartz_cron_expression = "0 30 1 * * ?"
     timezone_id            = "Europe/Warsaw"
     pause_status           = "UNPAUSED"
   }

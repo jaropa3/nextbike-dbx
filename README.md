@@ -98,6 +98,21 @@ Jedna zdanie-skrót na wypadek, gdyby ucięli Ci czas: "~ skleja tekst, this to 
 w definicji mechanizmu incremental „>= jest celowe. loaded_at to current_timestamp z momentu load'u, czyli jedna wartość na całą paczkę. Przy > każdy wiersz, który trafił do raw z tym samym loaded_at co ostatni przetworzony, ale nie załapał się do poprzedniego runu, przepadłby po cichu (ang. silent data loss). >= za każdym razem przetwarza ostatnią paczkę jeszcze raz (ang. reprocessing the boundary).
 Duplikatów nie ma dzięki strategii merge i unikalnemu kluczowi wiersza station_snapshot_key = md5(hash_payload + station_id). Wiersze z powtórzonej paczki trafiają w WHEN MATCHED, nadpisują się identycznymi wartościami i stan się nie zmienia (ang. no-op). Model jest więc idempotentny (ang. idempotent). Wolę przetworzyć coś dwa razy, niż zgubić dane: to wzorzec at-least-once + idempotentny zapis. Przy append ten sam filtr dublowałby ostatnią paczkę w każdym runie."
 ------------------------------------------------
+dbx job_sql_query
+read_files() to funkcja Databricks SQL, która czyta pliki z chmury (S3, Volumes) bezpośrednio w zapytaniu, bez tworzenia tabeli. To funkcja tabelaryczna (ang. table-valued function, TVF): wywołujesz ją w FROM jak tabelę, a ona zwraca wiersze. W naszym MERGE siedzi tutaj:
+
+
+FROM read_files(
+  concat('s3://nextbike-duckdb-raw-915238109570/ingest_date=', ..., '/ingest_hour=', ..., '/'),
+  format => 'text',
+  wholetext => true
+)
+Co robi z argumentami:
+
+ścieżka: listuje wszystkie obiekty pod tym prefixem w S3, rekurencyjnie (dlatego folder całego dnia zadziałał w backfillu),
+format => 'text': czyta plik jako surowy tekst, bez parsowania,
+wholetext => true: cały plik to jeden wiersz. Bez tej opcji każda linia pliku byłaby osobnym wierszem.
+------------------------------------------------
 Ogólna zasada brzmi: jedno CTE = jeden logiczny krok transformacji (ang. one CTE, one job). Zmiana grainu to najsilniejszy powód, żeby postawić granicę, ale nie jedyny.
 
 Typowe granice CTE
@@ -116,6 +131,34 @@ Krótko: zmiana grainu to granica obowiązkowa (zawsze stawiaj tam CTE), a pozos
 
 Pytanie rekrutacyjne: „Masz model dbt z jednym SELECT na 200 linii. Jak go podzielisz?” Dobra odpowiedź: najpierw CTE importujące źródła, potem granice tam, gdzie zmienia się grain lub SQL tego wymaga, na końcu final. Po każdej zmianie grainu sprawdzasz liczbę wierszy, a refaktor weryfikujesz porównaniem wyniku przed i po (EXCEPT w obie strony albo audit_helper).
 ------------------------------------------------
+jak jest rozpoznawane które pliki pobrac i wgrac w dbx
+
+Nie ma żadnej listy plików ani pliku stanu (ang. state file). Decyzja zapada w dwóch krokach: najpierw które foldery czytać (z czasu), potem które wiersze wstawić (z hasha).
+
+Krok 1: ścieżki wyliczane z czasu wyzwolenia
+
+Databricks podstawia trigger_ts = moment odpalenia joba w UTC, zaokrąglony do minuty. Z tego SQL buduje dwie ścieżki. Przykład dla runu o 13:00 UTC:
+
+
+trigger_ts = 2026-11-19T13:00:00Z
+  → s3://.../ingest_date=2026-11-19/ingest_hour=13/   (bieżąca godzina, prawie pusta)
+  → s3://.../ingest_date=2026-11-19/ingest_hour=12/   (poprzednia, pełna)
+read_files() listuje i czyta wszystkie pliki z tych dwóch folderów, ok. 60–120 sztuk. Starszych folderów w ogóle nie dotyka, więc koszt nie rośnie z historią bucketa.
+
+Krok 2: które wiersze trafią do tabeli
+
+Dla każdego przeczytanego pliku liczony jest sha2(...) z całej treści. MERGE porównuje te hashe z raw_nextbike.hash_payload (z całą tabelą, nie tylko z ostatnią godziną):
+
+hash już jest → plik pominięty (wczytany w poprzednim runie albo przez export_raw_to_databricks.py),
+hasha nie ma → INSERT z loaded_at = current_timestamp().
+Folder ingest_hour=12 jest czytany dwa razy: o 12:00 (jako bieżący, częściowy) i o 13:00 (jako poprzedni, pełny). Za drugim razem wchodzą tylko pliki dopisane po 12:00, resztę odsiewa hash. To właśnie "pamięć" systemu: zamiast pliku stanu tę rolę pełni sama tabela docelowa.
+
+Gdzie to się nie domyka (warto znać na rozmowę):
+
+Przerwa dłuższa niż 1h. Job spauzowany albo padnięty o 14:00 i 15:00 → run o 16:00 czyta tylko foldery 16 i 15. Folder 14 nie zostanie nigdy wczytany automatycznie, bo nie ma mechanizmu nadrabiania (ang. catch-up). Trzeba ręcznie odpalić run_now z nadpisanym trigger_ts.
+------------------------------------------------
+Inkrementalność chroni transformację, ale nie chroni testów ani modeli table. Przy rosnącej historii nocny build zwalnia z tygodnia na tydzień, choć dzienny przyrost danych się nie zmienia, a modele są "inkrementalne". To bardzo częsty problem w realnych projektach. Dzisiejszy build już to pokazuje: na najwolniejszej liście są właśnie testy pełnotabelowe i jedyny duży model table.
+------------------------------------------------
 external Volume na własnym buckecie S3, bo:
 
 masz pełną kontrolę: lifecycle policies (Glacier), szyfrowanie kluczem KMS, replikację, Object Lock na raw;
@@ -131,11 +174,29 @@ W przeciwieństwie do lokalnego pull_from_s3.py + data/raw/state.json (gdzie sam
 
 Stan trzyma w metadanych powiązanych z tabelą docelową (nie w checkpoincie, który musiałbyś wskazać jak w Auto Loaderze) 
 ------------------------------------------------
-sprawdzic katalog aws i uproscic go do minimum... dodac IEM role
+Rozważałem rozgrzewanie warehouse'u (SELECT 1 przed dbt build). Odrzucone: zmierzone opóźnienie (~3 min... 175 s "Waiting for cluster" to start serverless compute joba, czyli środowiska, w którym instaluje się dbt-databricks i działa proces dbt. To nie jest SQL warehouse... sam freshness trwa 1s) to start serverless compute joba, nie warehouse'u, a nocny job nie ma SLA. Wzorzec ma sens przy klasycznym warehousie i dashboardzie z godziną gotowości.
+Pełny obraz unu (357 s): start compute joba 175 s → klonowanie, dbt deps, parsowanie ok. 65 s → dbt build 95 s, z czego warehouse faktycznie przetwarza dane przez ułamek (równolegle 164 s, z czego 1/3 to planowanie). Wąskim gardłem przy tej skali nie jest moc obliczeniowa, tylko liczba rund i infrastruktura wokół. Dlatego większy warehouse czy rozgrzewka nic by nie dały.
+------------------------------------------------
+W firmie zwykle ktoś inny (analityk BI) buduje raport. Ty, jako DE, odpowiadasz za kroki 0–1: stabilne marty, uprawnienia i świeżość danych. Granica „DE kończy się na martach” to bardzo częsty podział ról.
+Single Source of Truth: metryki liczysz w dbt, a DAX tylko agreguje (SUM, AVERAGE). Ta sama logika „godzina pusta” w dbt i drugi raz w DAX to klasyczne źródło rozjazdów w liczbach między zespołami.
+-----------------------------------------------
+Zasoby grupujesz według cyklu życia (ang. lifecycle), a nie według dostawcy chmury.
+-------------------------------------------------
+
 TODO.
-zalozyc repo na gicie
 zobaczy projekt na githubie. ocenic czy cos jeszcze z niego potrzebuje, moze jakies inspiracje
-nauka databricks.
-zbudowac caly pipeline API → S3 → databricks (Auto Loader) → dbt → wizualizacja (power BI connecor z dbx)
-ingest z api przez eventbridge na aws co minute do bucketu na s3 -> tworzymy role IAM na aws dla bucketu s3 -> dbx catalog, create credencial, create an external location, 
+latka i ostrzezenie assertu dla dbt build na databricks. zmiana godziny nextbike_daily_dbt na 1:30
+ingest z api przez eventbridge na aws co minute do bucketu na s3 -> tworzymy role IAM na aws dla bucketu s3 -> dbx catalog, create credencial, create an external location -> tworzymy 1h job loadera na dbx -> integracja dbx z github -> tworzymy drugi job na dbx dbt source freshness i dbt build (modele dbt na githubie). 1x dziennie o 1 w nocy -> alert na maila w razie fail -> Access tokens na dbc dla powerBI -> partner connect integration na dbx dla power BI desktop. 
+
+
 sprzawdzic jak działa CDC i architektura event-driven IRL
+
+notatki o power BI
+
+Nie, dane nie będą aktualne. W trybie Import (ang. Import mode) Power BI trzyma własną kopię danych z chwili ostatniego odświeżenia (ang. refresh). Jutro zobaczysz dokładnie to, co było przy ostatnim Refresh
+
+Import vs DirectQuery (ang. trade-off):
+
+Import: szybkie wizualizacje i zero kosztu SQL Warehouse przy przeglądaniu raportu. Za to dane są tak świeże jak ostatni refresh, a w Pro masz limit 8 odświeżeń dziennie.
+DirectQuery: zawsze aktualne dane, bo każde kliknięcie wysyła zapytanie do Databricks. Ale warehouse musi być wtedy uruchomiony, co kosztuje (FinOps!), a raport działa wolniej.
+W praktyce w firmach najczęściej spotkasz Import plus scheduled refresh ustawiony po jobie dbt. Coraz częściej odświeżenie Power BI to po prostu ostatni krok w Databricks Workflow (task typu Power BI), a nie osobny harmonogram „o 7:00 i miejmy nadzieję”. To jest dokładnie wzorzec znacznika zatwierdzenia (ang. commit marker): downstream rusza dopiero, kiedy upstream skończył.
