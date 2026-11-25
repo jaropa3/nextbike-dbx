@@ -1,0 +1,13 @@
+# This is a Declarative Automation Bundle definition for nextbike-duckdb.
+# The Databricks extension requires databricks.yml configuration file.
+# See https://docs.databricks.com/dev-tools/bundles/index.html for documentation.
+
+bundle:
+  name: nextbike-duckdb
+
+targets:
+  dev:
+    mode: development
+    default: true
+    workspace:
+      host: https://dbc-xxxxxxxx.cloud.databricks.com

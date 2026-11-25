@@ -133,4 +133,3 @@ resource "aws_scheduler_schedule" "ingest_every_minute" {
     role_arn = aws_iam_role.scheduler_invoke.arn
   }
 }
-

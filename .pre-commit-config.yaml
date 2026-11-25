@@ -8,8 +8,20 @@ repos:
         name: Block .env files (use .env.example for templates)
         language: fail
         entry: ".env files must never be committed - put secrets in .env (gitignored) and keys in .env.example"
-        files: '(^|/)\.env(\..+)?$'
+        # .env, .env.prod, prod.env, .envrc (direnv)
+        files: '(^|/)(\.env(\..+)?|[^/]+\.env|\.envrc)$'
         exclude: '\.env\.example$'
+
+      # Files that carry secrets by nature, whatever their content looks like - gitleaks scans
+      # content and can miss them. .gitignore covers these too, but `git add -f` bypasses it.
+      - id: no-secret-files
+        name: Block secret-bearing files (tfstate, tfvars, tfplan, keys, cloud credentials)
+        language: fail
+        entry: "secret-bearing file - keep it out of git (use *.example templates / a remote backend)"
+        # tfstate stores resource attributes in plain text (incl. generated passwords/tokens);
+        # tfplan embeds variable values the same way.
+        files: '(\.tfstate(\.backup)?|\.tfvars|\.tfplan|(^|/)tfplan|\.pem|\.key|\.p12|\.pfx|(^|/)id_(rsa|ed25519|ecdsa)|(^|/)\.aws/credentials|(^|/)\.databrickscfg)$'
+        exclude: '\.tfvars\.example$'
 
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
@@ -24,6 +36,8 @@ repos:
       - id: end-of-file-fixer
       - id: trailing-whitespace
 
+  # Content scan: API keys, tokens, passwords in any file type (incl. a Databricks PAT pasted
+  # into profiles.yml or a .py file). Scans only the staged diff.
   - repo: https://github.com/gitleaks/gitleaks
     rev: v8.30.1
     hooks:

@@ -1,20 +1,51 @@
 name: dbt-ci
 
+# Code check only (Jinja/SQL, ref() graph) - no warehouse, no secrets. Data is tested by
+# `dbt build` in the Databricks nightly job, not here.
 on:
   pull_request:
     paths:
       - "dbt_project/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/dbt-ci.yml"
+  # Commits also land straight on main - without this trigger CI would never run.
+  push:
+    branches: [main]
+    paths:
+      - "dbt_project/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/dbt-ci.yml"
+  workflow_dispatch:
+
+# Least privilege: the job only reads the repo. No secrets are referenced anywhere.
+permissions:
+  contents: read
+
+# A newer push to the same branch makes the older run pointless.
+concurrency:
+  group: dbt-ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  dbt-parse:
+  dbt-compile:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: dbt_project
+    env:
+      # CI-only profile: in-memory DuckDB, see dbt_project/ci/profiles.yml.
+      DBT_PROFILES_DIR: ci
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v3
-      - run: uv sync
+      # Actions pinned to a commit SHA, not a movable tag (supply-chain safety).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      # --frozen: install exactly uv.lock, fail instead of silently re-resolving.
+      - run: uv sync --frozen
       - run: uv run dbt deps
       - run: uv run dbt parse
       - run: uv run dbt compile

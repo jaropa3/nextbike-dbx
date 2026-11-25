@@ -172,31 +172,17 @@ W przeciwieństwie do lokalnego pull_from_s3.py + data/raw/state.json (gdzie sam
 
 "COPY INTO is retryable and idempotent — files in the source location that have already been loaded are skipped on subsequent runs."
 
-Stan trzyma w metadanych powiązanych z tabelą docelową (nie w checkpoincie, który musiałbyś wskazać jak w Auto Loaderze) 
+Stan trzyma w metadanych powiązanych z tabelą docelową (nie w checkpoincie, który musiałbyś wskazać jak w Auto Loaderze)
 ------------------------------------------------
 Rozważałem rozgrzewanie warehouse'u (SELECT 1 przed dbt build). Odrzucone: zmierzone opóźnienie (~3 min... 175 s "Waiting for cluster" to start serverless compute joba, czyli środowiska, w którym instaluje się dbt-databricks i działa proces dbt. To nie jest SQL warehouse... sam freshness trwa 1s) to start serverless compute joba, nie warehouse'u, a nocny job nie ma SLA. Wzorzec ma sens przy klasycznym warehousie i dashboardzie z godziną gotowości.
 Pełny obraz unu (357 s): start compute joba 175 s → klonowanie, dbt deps, parsowanie ok. 65 s → dbt build 95 s, z czego warehouse faktycznie przetwarza dane przez ułamek (równolegle 164 s, z czego 1/3 to planowanie). Wąskim gardłem przy tej skali nie jest moc obliczeniowa, tylko liczba rund i infrastruktura wokół. Dlatego większy warehouse czy rozgrzewka nic by nie dały.
 ------------------------------------------------
-W firmie zwykle ktoś inny (analityk BI) buduje raport. Ty, jako DE, odpowiadasz za kroki 0–1: stabilne marty, uprawnienia i świeżość danych. Granica „DE kończy się na martach” to bardzo częsty podział ról.
-Single Source of Truth: metryki liczysz w dbt, a DAX tylko agreguje (SUM, AVERAGE). Ta sama logika „godzina pusta” w dbt i drugi raz w DAX to klasyczne źródło rozjazdów w liczbach między zespołami.
------------------------------------------------
-Zasoby grupujesz według cyklu życia (ang. lifecycle), a nie według dostawcy chmury.
--------------------------------------------------
 
 TODO.
 zobaczy projekt na githubie. ocenic czy cos jeszcze z niego potrzebuje, moze jakies inspiracje
-latka i ostrzezenie assertu dla dbt build na databricks. zmiana godziny nextbike_daily_dbt na 1:30
-ingest z api przez eventbridge na aws co minute do bucketu na s3 -> tworzymy role IAM na aws dla bucketu s3 -> dbx catalog, create credencial, create an external location -> tworzymy 1h job loadera na dbx -> integracja dbx z github -> tworzymy drugi job na dbx dbt source freshness i dbt build (modele dbt na githubie). 1x dziennie o 1 w nocy -> alert na maila w razie fail -> Access tokens na dbc dla powerBI -> partner connect integration na dbx dla power BI desktop. 
 
+ingest z api przez eventbridge na aws co minute do bucketu na s3 -> tworzymy role IAM na aws dla bucketu s3 -> dbx catalog, create credencial, create an external location -> tworzymy 1h job loadera na dbx -> integracja dbx z github -> tworzymy drugi job na dbx dbt source freshness i dbt build (modele dbt na githubie). 1x dziennie o 1 w nocy -> alert na maila w razie fail -> Access tokens na dbc dla powerBI -> partner connect integration na dbx dla power BI desktop.
+
+dodac jakis mart i zobaczyc czy pojawi sie w dbx
 
 sprzawdzic jak działa CDC i architektura event-driven IRL
-
-notatki o power BI
-
-Nie, dane nie będą aktualne. W trybie Import (ang. Import mode) Power BI trzyma własną kopię danych z chwili ostatniego odświeżenia (ang. refresh). Jutro zobaczysz dokładnie to, co było przy ostatnim Refresh
-
-Import vs DirectQuery (ang. trade-off):
-
-Import: szybkie wizualizacje i zero kosztu SQL Warehouse przy przeglądaniu raportu. Za to dane są tak świeże jak ostatni refresh, a w Pro masz limit 8 odświeżeń dziennie.
-DirectQuery: zawsze aktualne dane, bo każde kliknięcie wysyła zapytanie do Databricks. Ale warehouse musi być wtedy uruchomiony, co kosztuje (FinOps!), a raport działa wolniej.
-W praktyce w firmach najczęściej spotkasz Import plus scheduled refresh ustawiony po jobie dbt. Coraz częściej odświeżenie Power BI to po prostu ostatni krok w Databricks Workflow (task typu Power BI), a nie osobny harmonogram „o 7:00 i miejmy nadzieję”. To jest dokładnie wzorzec znacznika zatwierdzenia (ang. commit marker): downstream rusza dopiero, kiedy upstream skończył.

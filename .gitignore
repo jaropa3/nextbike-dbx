@@ -36,3 +36,5 @@ dbt_project/data/
 docs/*
 !docs/architecture.md
 !docs/runbook.md
+
+.databricks
