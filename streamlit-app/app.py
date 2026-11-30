@@ -22,7 +22,7 @@ import plotly.graph_objects as go
 import streamlit as st
 from streamlit_folium import st_folium
 
-from config import PROJECT_ROOT, settings
+from config import PROJECT_ROOT, WarehouseSettings
 
 st.set_page_config(page_title="Nextbike / Veturilo", layout="wide")
 
@@ -32,7 +32,7 @@ st.set_page_config(page_title="Nextbike / Veturilo", layout="wide")
 # the dashboard must never be the thing holding a write lock on it.
 @st.cache_resource
 def get_db_connection() -> duckdb.DuckDBPyConnection:
-    db_path = Path(settings.duckdb_path)
+    db_path = WarehouseSettings().duckdb_path
     if not db_path.exists():
         # Fail fast with a message pointing at the actual missing precondition,
         # instead of a bare FileNotFoundError traceback mid-render.

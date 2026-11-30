@@ -1,27 +1,65 @@
-"""Configuration layer (ang. config layer) - single source of truth for project paths."""
+"""Configuration layer (ang. config layer) - single source of truth for project paths
+and per-stage settings.
+
+One Settings class per independently-run stage, so each stage fails fast only on the
+keys it actually uses (`init-db` must not require the API URL). No instance is created
+at import time: entrypoints (main.py, streamlit-app, scripts) instantiate the class they
+need - importing this module never validates anything, which keeps it importable from
+tests and from code that only needs PROJECT_ROOT.
+"""
 
 from pathlib import Path
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # src/config.py -> parents[1] is the project root.
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
+# One shared .env, several Settings classes - each reads only the keys it declares.
+# extra="ignore" is required: BaseSettings defaults to extra="forbid", so without it every
+# class would have to declare every key in .env (one component's secret would leak into,
+# and become mandatory for, every other component).
+_ENV_FILE_CONFIG = SettingsConfigDict(
+    env_file=PROJECT_ROOT / ".env", env_file_encoding="utf-8", extra="ignore"
+)
 
-class Settings(BaseSettings):
-    model_config = SettingsConfigDict(
-        env_file=PROJECT_ROOT / ".env", env_file_encoding="utf-8"
-    )
 
+class IngestSettings(BaseSettings):
+    """`main.py ingest`: fetch from citybik.es, land the raw file in pending/."""
+
+    model_config = _ENV_FILE_CONFIG
+
+    nextbike_api_url: str
     request_timeout_seconds: float
-    request_delay_seconds: float
+    pending_raw_data_dir: Path
+
+
+class LoadSettings(BaseSettings):
+    """`main.py load`: bulk-load pending/ into DuckDB, move files to processed/."""
+
+    model_config = _ENV_FILE_CONFIG
+
     pending_raw_data_dir: Path
     processed_raw_data_dir: Path
-    nextbike_api_url: str
+    duckdb_path: Path
+
+
+class WarehouseSettings(BaseSettings):
+    """`main.py init-db` and the Streamlit dashboard - only the DuckDB file + its DDL."""
+
+    model_config = _ENV_FILE_CONFIG
+
     duckdb_path: Path
     schema_path: Path
-    databricks_token: str
 
 
-settings = Settings()
+class DatabricksExportSettings(BaseSettings):
+    """scripts/export_raw_to_databricks.py only - optional, so it is not part of the
+    .env.example contract test; the local pipeline never requires a Databricks token."""
+
+    model_config = _ENV_FILE_CONFIG
+
+    # SecretStr: repr/str/log output shows '**********', not the token itself.
+    databricks_token: SecretStr

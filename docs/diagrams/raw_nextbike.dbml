@@ -1,0 +1,74 @@
+// Warstwa surowa (ang. raw / landing table) — tabela raw_nextbike.
+//
+// DIAGRAM JAKO KOD (ang. diagram as code): zmienia się przez PR razem z schema.sql
+// i loaderem, nie osobno. Podgląd: VSCode dbdiagram ("Open Preview to the Side") albo
+// dbdiagram.io (Import > DBML).
+//
+// Zakres: tylko tabela raw. Pliki JSON w S3 / data/raw/ (landing zone) to jej źródło,
+// nie tabela — opisuje je docs/architecture.md. Warstwy dbt: docs/diagrams/nextbike_mart.dbml.
+//
+// Właściciel: DDL w schema.sql (stosowany przez src/init_db.py jako krok deployu), NIE dbt.
+// Kolejność zmiany: schema.sql -> init-db / migracja -> ten diagram -> loader.py i
+// infra/databricks/sql/merge_raw_nextbike.sql -> dbt stg_veturilo (--full-refresh).
+//
+// Dwa silniki, jedna struktura kolumn:
+//   dev   DuckDB      main.raw_nextbike, ładuje src/main.py load (INSERT … ON CONFLICT DO NOTHING)
+//   prod  Databricks  workspace.nextbike.raw_nextbike, ładuje job godzinowy (MERGE insert-only)
+// Typy poniżej pochodzą z DuckDB (information_schema). Typy po stronie Databricks
+// (from_json + Parquet z eksportu) NIE zostały zweryfikowane kolumna po kolumnie.
+
+Project raw_nextbike {
+  // DBML/dbdiagram zna dialekty PostgreSQL, MySQL, Oracle, Snowflake, BigQuery — DuckDB nie ma
+  // własnego. PostgreSQL to najbliższy dialekt (DuckDB wzoruje swój SQL na Postgresie).
+  database_type: 'PostgreSQL'
+  Note: '''
+  # raw_nextbike — niezmienny zapis odpowiedzi API
+
+  | tabela | jeden wiersz = | typ |
+  |---|---|---|
+  | `raw_nextbike` | jeden plik snapshotu = cała odpowiedź citybik.es dla jednego timestampu API | append-only, dedup po hashu |
+
+  ## Decyzje przyjęte
+
+  1. **Idempotencja wymuszona przez bazę**, nie przez Pythona: `hash_payload UNIQUE` +
+     `ON CONFLICT DO NOTHING` (DuckDB) / `MERGE … WHEN NOT MATCHED INSERT` (Databricks).
+     Ponowne załadowanie tego samego pliku = 0 nowych wierszy.
+  2. **Payload trzymany w całości jako STRUCT**, nie spłaszczany przy ładowaniu. Rozwinięcie
+     stacji i rowerów robi dbt (`stg_veturilo`, `int_bike_states`) — błąd w transformacji
+     naprawia się przebudową z raw, bez ponownego odpytywania API (ang. replay).
+  3. **Dwie osie czasu**: `loaded_at` (czas ładowania, watermark dla dbt) oraz
+     `ingest_date`/`ingest_hour` (czas zdarzenia z API, partycja). Spóźniony plik ma stary
+     czas zdarzenia, ale nowy `loaded_at` — incremental go nie zgubi.
+
+  ## Czego tu świadomie NIE MA
+
+  * **Klucza zastępczego** — tabela audytowa na poziomie pliku; tożsamość to hash bajtów.
+  * **UPDATE / DELETE** — raw tylko rośnie; poprawki danych dzieją się w dbt.
+  * **Kolumny nazwy pliku** — partycja i nazwa wynikają z timestampu API, który jest w payloadzie.
+  '''
+}
+
+Table main.raw_nextbike {
+  hash_payload varchar [unique, note: 'sha256 BAJTÓW pliku (read_blob / sha2(binary)), nie ponownie zserializowanej wartości SQL — wykrywa "dokładnie ten sam zapis". Unikalność w bazie, a nie sprawdzanie w Pythonie przed INSERT, bo tylko baza jest odporna na wyścig równoległych runów (ang. race condition). Nazwa niezależna od źródła ("payload", nie "network").']
+  loaded_at timestamptz [not null, default: `current_timestamp`, note: 'Watermark (ang. high-water mark) dla incremental w stg_veturilo. JEDNA wartość na cały batch ładowania, nie na plik — bo jeden INSERT obejmuje wszystkie pliki z pending/.']
+  payload "STRUCT(network)" [note: '''
+  Pełna odpowiedź API (obiekt `network`), kształt wywnioskowany przez read_json_auto:
+    id, name, location{latitude, longitude, city, country}, href, company[], system,
+    stations[]{ id, name, latitude, longitude, timestamp (VARCHAR), free_bikes, empty_slots,
+                extra{ uid, number, slots, bike_uids[], virtual } }
+  `stations[].timestamp` jako VARCHAR celowo: parsowanie do TIMESTAMPTZ robi staging, raw nie
+  może odrzucić pliku przez format daty (ang. schema-on-read).
+  ''']
+  ingest_date date [note: 'Data zdarzenia w UTC = partycja Hive `ingest_date=` (lokalnie z nazwy folderu, w Databricks z okna trigger_ts). Pochodzi z `stations[0].timestamp` z API, nie z zegara Lambdy.']
+  ingest_hour bigint [note: 'Godzina zdarzenia (0-23, UTC) = partycja `ingest_hour=`. Na niej test kompletności dnia (assert_raw_nextbike_previous_day_complete): ~60 snapshotów na godzinę.']
+
+  Note: '''
+  ZIARNO: jeden wiersz = jeden plik snapshotu (cała sieć stacji w jednym momencie API).
+  Materializacja: tabela z DDL (schema.sql), append-only.
+
+  Niezmienniki warte testu:
+    * hash_payload unikalny i not null;
+    * każda godzina wczorajszego dnia ma >= 50 snapshotów (singular test, error na databricks);
+    * loaded_at >= czas zdarzenia (plik nie może być załadowany, zanim powstał).
+  '''
+}

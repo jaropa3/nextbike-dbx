@@ -34,6 +34,7 @@ TODO: krótki opis przepływu danych (bronze -> silver -> gold), patrz [docs/arc
 
 - DuckDB zamiast Postgres/Snowflake, bo projekt jednoosobowy i lokalny — kosztem braku współbieżnego dostępu wielu userów.
 - plik ma w naziwe zamiast now czas z stations[0]["timestamp"]. sprawdzilem eimpirycznie i czas dla stacji zmienia się tylko co minute i kojejnosc stacji sie nie zmiania
+- Lambda (`infra/aws/lambda/lambda_handler.py`) celowo duplikuje logikę ingestu z `src/` (modele Pydantic, walidacja, parsowanie timestampu, format klucza `ingest_date=/ingest_hour=/<ts>.json`) zamiast ją importować, bo `src/config.py::IngestSettings` zakłada lokalny dysk (`pending_raw_data_dir`), które w Lambdzie nie mają sensu, a to ~30 linii czystej logiki („duplication is cheaper than the wrong abstraction”). Kosztem jest ryzyko rozjazdu: format klucza to kontrakt między Lambdą, `pull_from_s3.py` i loaderem, więc zmiana w jednym miejscu musi trafić do drugiego. Odrzucona alternatywa: jeden plik z `if local / if aws`, bo gałęzie środowiskowe rozlewają się po logice i zip Lambdy wiózłby zależności lokalne. Docelowo: wspólny czysty moduł (`build_snapshot_key`, modele) + dwa cienkie adaptery zapisu (dysk / S3).
 
 **Poza zakresem (świadomie):** disaster recovery, formalne SLO/error budget, feature flags, testy wydajnościowe, exactly-once — nieproporcjonalne do skali tego projektu.
 

@@ -1,0 +1,313 @@
+// Warstwa martów (ang. mart / gold layer) — kontrakt z konsumentem: Streamlit (dev) i Power BI (prod).
+//
+// DIAGRAM JAKO KOD (ang. diagram as code): zmiana ziarna, klucza albo typu idzie przez PR
+// RAZEM z modelem dbt i models.yml. Podgląd: VSCode dbdiagram albo dbdiagram.io (Import > DBML).
+//
+// Zakres: wyłącznie dbt_project/models/marts/ + snapshot dim_station (przez widok
+// dim_station_history). Staging i intermediate to szczegół implementacji — nie ma ich tutaj.
+// Tabela surowa: docs/diagrams/raw_nextbike.dbml.
+//
+// Właściciel: dbt. Brak migracji — model przebudowuje się z raw.
+// Schemat `main` = dev (DuckDB). Na prod (Databricks) te same tabele w workspace.nextbike.
+// Typy z DuckDB (information_schema); Databricks mapuje je na swoje (np. HUGEINT -> DECIMAL/BIGINT).
+//
+// Konwencje:
+//   station_id          klucz biznesowy (ang. business key) z citybik.es — NIE klucz zastępczy
+//   aggregation_date    data w UTC (sesja dbt ma TimeZone='UTC'); czas lokalny tylko do prezentacji
+//   valid_from/valid_to przedział PÓŁOTWARTY [from, to), TIMESTAMPTZ, bieżąca wersja = 9999-12-31
+//   *_avg / *_pct       miary nieaddytywne po czasie — uśredniać, nie sumować
+
+Project nextbike_mart {
+  // DuckDB nie ma osobnego dialektu w DBML; PostgreSQL jest najbliższy.
+  database_type: 'PostgreSQL'
+  Note: '''
+  # Marty bike-sharingu Veturilo (Warszawa)
+
+  Budowane przez dbt z `raw_nextbike` przez `stg_veturilo` i warstwę `int_*`.
+  Wszystkie marty to `table` przebudowywane w całości (poza widokiem `dim_station_history`).
+
+  ## Ziarno (ang. grain) — zdanie, nie domysł
+
+  | tabela | jeden wiersz = | typ |
+  |---|---|---|
+  | `fct_bike_trips` | jedna wykryta podróż roweru: stacja A -> następna obserwacja na stacji B | transaction fact |
+  | `fct_bike_flow_hourly` | stacja x godzina: ile rowerów wypożyczono i zwrócono | aggregated fact |
+  | `fct_rebalancing_candidates` | stacja x dzień: bilans ruchu + flaga do relokacji | aggregated fact |
+  | `fct_hourly` | stacja x godzina: średnie obłożenie stacji | periodic snapshot |
+  | `fct_station_daily` | stacja x dzień: min/avg/max rowerów, godziny pusta/pełna | periodic snapshot |
+  | `rpt_station_activity_daily` | dzień x ranking x pozycja (top 3) | raport |
+  | `rpt_station_activity_top10` | typ dnia x ranking x pozycja (top 10) | raport |
+  | `dim_station_history` | jedna wersja metadanych stacji (SCD2) | wymiar |
+  | `dim_dates` | jeden dzień kalendarza 2025-2027 | wymiar |
+
+  ## Decyzje przyjęte
+
+  1. **SCD2 przez `dbt snapshot`** (`strategy=check`), `dbt_valid_from` = `first_observed_at`
+     (czas zdarzenia), nie moment uruchomienia dbt.
+  2. **Pojemność stacji point-in-time** w `fct_hourly`: join po `station_id` I oknie
+     `valid_from <= godzina < valid_to` — godzina z zeszłego miesiąca dostaje ówczesną liczbę slotów.
+  3. **Nazwa stacji w faktach = BIEŻĄCA** (z `int_station_current`), czyli zachowanie SCD1:
+     po zmianie nazwy cała historia pokazuje nową nazwę. Świadomie — raport ma być czytelny dziś.
+  4. **`dim_dates` ze stałym zakresem**, nie z danych — kalendarz nie kurczy się przy przestoju,
+     więc luki w raportach są widoczne.
+
+  ## Decyzje otwarte
+
+  1. **Brak klucza zastępczego wersji stacji.** Fakty niosą tylko `station_id`; każdy join do
+     `dim_station_history` musi być point-in-time albo `WHERE is_current`, inaczej mnoży wiersze
+     (ang. fan-out). Snapshot ma gotowy `dbt_scd_id`, który widok celowo usuwa — alternatywa:
+     wystawić go jako `station_version_sk` i trzymać w faktach.
+  2. **`is_working_day` liczone w 3 miejscach** (`int_hourly`, oba `rpt_*`) jako
+     `not (is_weekend or is_holiday)`. Docelowo jedna kolumna w `dim_dates` (patrz niżej).
+  3. **`fct_hourly` nie ma wpisu w models.yml** — brak testów ziarna i not_null.
+  4. **Ziarno `fct_bike_trips` i `dim_station_history` nietestowane** (brak
+     `unique_combination_of_columns`).
+
+  ## Czego tu świadomie NIE MA
+
+  * **Danych osobowych** — `bike_uid` to identyfikator roweru, nie użytkownika; API nie podaje,
+    kto jedzie.
+  * **Wymiaru roweru** — `bike_uid` nie ma atrybutów poza sobą (wymiar zdegenerowany).
+  * **Czasu lokalnego w kluczach** — Warszawa pojawia się tylko w `aggregation_local_time`.
+  '''
+}
+
+TableGroup wymiary {
+  main.dim_dates
+  main.dim_station_history
+}
+
+TableGroup fakty {
+  main.fct_bike_trips
+  main.fct_bike_flow_hourly
+  main.fct_rebalancing_candidates
+  main.fct_hourly
+  main.fct_station_daily
+}
+
+TableGroup raporty {
+  main.rpt_station_activity_daily
+  main.rpt_station_activity_top10
+}
+
+// ============================================================================
+// WYMIARY
+// ============================================================================
+
+Table main.dim_dates {
+  date date [pk, note: 'Dzień kalendarzowy — ziarno i klucz naturalny. DATE, nie int YYYYMMDD: błędny join po liczbie nie rzuca błędu typu.']
+  dow smallint [not null, note: 'Konwencja EXTRACT(DOW): 0 = niedziela ... 6 = sobota. UWAGA: inna niż ISO (1 = poniedziałek).']
+  week smallint [not null, note: 'EXTRACT(WEEK), 1-53.']
+  is_weekend boolean [not null]
+  is_holiday boolean [not null, note: 'TRUE, gdy data jest w seedzie holidays (polskie święta, ręcznie utrzymywane). Seed kończy się na zakresie wymiaru — rozszerzenie zakresu wymaga dopisania świąt.']
+  is_working_day boolean [not null, note: 'ZAPLANOWANE, nie zaimplementowane w dim_dates.sql. Dziś ta sama reguła not (is_weekend or is_holiday) jest powielona w int_hourly i rpt_*. Jedna definicja tutaj = single source of truth metryki.']
+
+  Note: '''
+  ZIARNO: jeden wiersz = jeden dzień, stały zakres 2025-01-01 .. 2027-12-31.
+  Materializacja: table (generowana + seed holidays).
+  Niezmiennik: brak dziur w zakresie (liczba wierszy = liczba dni).
+  '''
+}
+
+Table main.dim_station_history {
+  station_id varchar [not null, note: 'Klucz biznesowy z citybik.es. NIE unikalny — tyle wierszy, ile wersji stacji.']
+  station_name varchar [not null]
+  latitude double [not null, note: 'Śledzone przez SCD2: przeniesienie stacji tworzy nową wersję, więc odległości i mapy z przeszłości zostają prawdziwe.']
+  longitude double [not null]
+  slots_at_station uinteger [not null, note: 'Nominalna pojemność wersji. Używana point-in-time w fct_hourly jako capacity.']
+  first_observed_at timestamptz [note: 'Kiedy ingest PIERWSZY raz zobaczył ten stan (gaps-and-islands w int_station_current). Źródło valid_from.']
+  valid_from timestamptz [not null, note: 'dbt_valid_from przemianowane — prefiks dbt_ to szczegół silnika, nie kontrakt.']
+  valid_to timestamptz [not null, note: '9999-12-31 dla bieżącej wersji, nie NULL: warunek ts < valid_to działa bez COALESCE.']
+  is_current boolean [not null, note: 'Konsument nie musi znać sentinela 9999-12-31.']
+
+  indexes {
+    (station_id, valid_from) [unique, name: 'dim_station_history_bk_uk', note: 'Ziarno wersji. NIETESTOWANE w models.yml — warto dodać unique_combination_of_columns.']
+  }
+
+  Note: '''
+  ZIARNO: jeden wiersz = jedna wersja metadanych stacji (SCD2).
+  Materializacja: view nad snapshotem dim_station (check_cols: station_name, latitude,
+  longitude, slots_at_station; hard_deletes=invalidate — zniknięta stacja dostaje valid_to).
+  Niezmienniki: dokładnie jedna wersja is_current na station_id (o ile stacja nie zniknęła);
+  przedziały jednej stacji bez nakładania i luk.
+  '''
+}
+
+// ============================================================================
+// FAKTY
+// ============================================================================
+
+Table main.fct_bike_trips {
+  bike_uid uinteger [not null, note: 'Wymiar zdegenerowany (ang. degenerate dimension) — rower bez własnej tabeli.']
+  start_station_id varchar [not null, note: 'Wymiar w roli (ang. role-playing dimension): ta sama dim_station_history co end_station_id.']
+  end_station_id varchar [not null]
+  start_ts timestamptz [not null]
+  end_ts timestamptz [not null]
+  dt date [note: 'Data z end_ts (nie start_ts!) w UTC. Podróż przez północ trafia do dnia ZAKOŃCZENIA — inaczej niż fct_bike_flow_hourly, gdzie wypożyczenie liczy się po start_ts. Do potwierdzenia, czy to zamierzone.']
+  duration_minutes bigint [not null, note: 'Filtr [1, 720]: < 1 min to szum obserwacji, > 12 h to rower w serwisie.']
+  distance_km double [note: 'Z int_station_distances (macierz liczona raz), linia prosta, nie trasa.']
+  speed_kmh double [not null, note: 'Filtr <= 45 km/h: szybciej = przewóz lawetą serwisu, nie jazda miejska. Miara nieaddytywna.']
+
+  indexes {
+    (bike_uid, start_ts) [unique, name: 'fct_bike_trips_grain_uk', note: 'Ziarno z opisu models.yml. NIETESTOWANE.']
+  }
+
+  Note: '''
+  ZIARNO: jeden wiersz = jedna wykryta podróż (rower widziany na A, następnie na B != A).
+  Typ: transaction fact. Materializacja: table (pełna przebudowa).
+  To podróż WYWNIOSKOWANA z kolejnych obserwacji, nie zdarzenie wypożyczenia z systemu —
+  dwie jazdy między snapshotami albo powrót na tę samą stację są niewidoczne.
+  '''
+}
+
+Table main.fct_bike_flow_hourly {
+  station_id varchar [not null]
+  station_name varchar [note: 'Nazwa BIEŻĄCA (int_station_current), nie z dnia zdarzenia.']
+  aggregation_date date [not null]
+  aggregation_hour integer [not null, note: '0-23 w UTC.']
+  bikes_rented bigint [not null, note: 'Podróże rozpoczęte tu w tej godzinie (po start_ts). Miara addytywna.']
+  bikes_returned bigint [not null, note: 'Podróże zakończone tu w tej godzinie (po end_ts). Podróż może zacząć się i skończyć w różnych godzinach — dlatego liczone osobno.']
+
+  indexes {
+    (station_id, aggregation_date, aggregation_hour) [pk]
+  }
+
+  Note: '''
+  ZIARNO: stacja x data x godzina (UTC). Typ: aggregated fact z fct_bike_trips.
+  Niezmiennik: SUM(bikes_rented) = SUM(bikes_returned) = COUNT(*) z fct_bike_trips.
+  '''
+}
+
+Table main.fct_rebalancing_candidates {
+  station_id varchar [not null]
+  station_name varchar
+  aggregation_date date [not null]
+  bikes_rented hugeint [not null, note: 'HUGEINT, bo DuckDB sum(BIGINT) zwraca int128. Na Databricks inny typ — nie zakładaj typu w konsumencie.']
+  bikes_returned hugeint [not null]
+  net_flow hugeint [not null, note: 'returned - rented. Ujemny = stacja traci rowery w ciągu dnia.']
+  total_moves hugeint [not null, note: 'rented + returned. Chroni przed flagowaniem szumu przy małym ruchu.']
+  imbalance_ratio double [note: 'net_flow / total_moves w [-1, 1]. Nieaddytywna.']
+  is_rebalancing_candidate boolean [not null, note: 'total_moves >= 10 AND |imbalance_ratio| >= 0.6 — ILUSTRACYJNA heurystyka, nie skalibrowana reguła biznesowa.']
+
+  indexes {
+    (station_id, aggregation_date) [pk]
+  }
+
+  Note: '''
+  ZIARNO: stacja x dzień (UTC). Typ: aggregated fact (fct_bike_flow_hourly zrolowane do dnia).
+  Brak wierszy zerowych: stacja bez ruchu w danym dniu nie ma wiersza.
+  '''
+}
+
+Table main.fct_hourly {
+  station_id varchar
+  station_name varchar
+  aggregation_date date
+  aggregation_hour bigint [note: '0-23 w UTC. BIGINT tutaj, INTEGER w fct_bike_flow_hourly — niespójność typów między faktami tego samego ziarna.']
+  bikes_avg "decimal(6,2)" [note: 'Średnia rowerów ze snapshotów tej godziny. Póładdytywna (ang. semi-additive): sumowalna po stacjach, nie po czasie.']
+  empty_slots_avg "decimal(6,2)"
+  snapshots_in_hour bigint [note: 'Ile snapshotów weszło do średniej — niska wartość = godzina słabo pokryta.']
+  is_working_day boolean
+  capacity uinteger [note: 'slots_at_station z wersji stacji obowiązującej W TEJ GODZINIE (point-in-time). NULL = nie wiadomo, nie dzisiejsza pojemność.']
+  occupancy_pct double [note: 'bikes_avg / capacity, obcięte do 100. Nieaddytywna.']
+  is_overflowing boolean [note: 'bikes_avg > capacity — slots to wartość nominalna, rowery bywają dostawiane ponad limit.']
+  aggregation_local_time timestamp [note: 'Czas lokalny Europe/Warsaw TYLKO do prezentacji (bez strefy). Nie używać do joinów ani agregacji.']
+
+  indexes {
+    (station_id, aggregation_date, aggregation_hour) [pk, note: 'Ziarno z komentarza w modelu. Model NIE MA wpisu w models.yml — ani testu ziarna, ani not_null.']
+  }
+
+  Note: '''
+  ZIARNO: stacja x data x godzina (UTC). Typ: periodic snapshot (stan stacji co godzinę).
+  Źródło: int_hourly + dim_station_history (point-in-time).
+  '''
+}
+
+Table main.fct_station_daily {
+  station_id varchar [not null]
+  station_name varchar [note: 'Nazwa BIEŻĄCA (int_station_current).']
+  aggregation_date date [not null]
+  is_working_day boolean [not null]
+  available_bikes_avg double [not null, note: 'Średnia z godzinowych średnich. Póładdytywna.']
+  available_bikes_min "decimal(6,2)" [not null]
+  available_bikes_max "decimal(6,2)" [not null]
+  empty_slots_avg double [not null]
+  hours_observed bigint [not null, note: '1-24. Mniej niż 24 = dzień cienki (przestój ingestu) — średnie mniej wiarygodne.']
+  hours_empty bigint [not null, note: 'Godziny, w których KAŻDY snapshot miał 0 rowerów (avg = 0), nie chwilowy spadek.']
+  hours_full bigint [not null]
+
+  indexes {
+    (station_id, aggregation_date) [pk]
+  }
+
+  Note: '''
+  ZIARNO: stacja x dzień (UTC). Typ: periodic snapshot dzienny.
+  Typy min/max (DECIMAL) i avg (DOUBLE) różnią się, bo avg to średnia z DECIMAL-i liczona przez DuckDB.
+  '''
+}
+
+// ============================================================================
+// RAPORTY — gotowe rankingi dla dashboardu, nie fakty do dalszej agregacji
+// ============================================================================
+
+Table main.rpt_station_activity_daily {
+  aggregation_date date [not null]
+  is_working_day boolean [not null]
+  is_complete_day boolean [not null, note: 'FALSE dla dnia bez snapshotu w każdej z 24 godzin — ranking nieporównywalny, ale zostaje (z flagą).']
+  ranking varchar [not null, note: 'most_active | least_active (accepted_values).']
+  activity_rank bigint [not null, note: '1-3. Remisy rozstrzyga station_id — wynik deterministyczny między runami.']
+  station_id varchar [not null]
+  station_name varchar
+  total_moves hugeint [not null]
+
+  indexes {
+    (aggregation_date, ranking, activity_rank) [pk]
+  }
+
+  Note: 'ZIARNO: dzień x ranking x pozycja. Ranguje tylko stacje z >= 1 ruchem — stacja bezczynna to sygnał awarii, nie "najmniej aktywna".'
+}
+
+Table main.rpt_station_activity_top10 {
+  is_working_day boolean [not null]
+  ranking varchar [not null]
+  activity_rank bigint [not null, note: '1-10.']
+  station_id varchar [not null]
+  station_name varchar
+  avg_daily_moves double [not null, note: 'Suma ruchów / days_in_period — dzień bez ruchu liczy się jako 0, nie jest pomijany.']
+  active_days bigint [not null]
+  days_in_period bigint [not null, note: 'Mianownik: wszystkie PEŁNE dni danego typu (int_day_coverage). Niepełny dzień zaniżyłby średnią — tu flaga nie wystarczy, więc jest wykluczony.']
+
+  indexes {
+    (is_working_day, ranking, activity_rank) [pk]
+  }
+
+  Note: 'ZIARNO: typ dnia x ranking x pozycja.'
+}
+
+// ============================================================================
+// RELACJE
+//
+// Kierunek: wiele (fakt) do jednego (wymiar).
+// UWAGA: fakty wskazują KLUCZ BIZNESOWY station_id, a dim_station_history ma wiele wersji
+// na station_id. Join musi być point-in-time (ts >= valid_from AND ts < valid_to) albo
+// WHERE is_current — sam station_id zwielokrotni wiersze faktu po cichu (ang. fan-out).
+// Patrz "Decyzje otwarte" w nocie projektu.
+// ============================================================================
+
+Ref: main.fct_bike_trips.start_station_id > main.dim_station_history.station_id
+Ref: main.fct_bike_trips.end_station_id > main.dim_station_history.station_id
+Ref: main.fct_bike_trips.dt > main.dim_dates.date
+
+Ref: main.fct_bike_flow_hourly.station_id > main.dim_station_history.station_id
+Ref: main.fct_bike_flow_hourly.aggregation_date > main.dim_dates.date
+
+Ref: main.fct_rebalancing_candidates.station_id > main.dim_station_history.station_id
+Ref: main.fct_rebalancing_candidates.aggregation_date > main.dim_dates.date
+
+Ref: main.fct_hourly.station_id > main.dim_station_history.station_id
+Ref: main.fct_hourly.aggregation_date > main.dim_dates.date
+
+Ref: main.fct_station_daily.station_id > main.dim_station_history.station_id
+Ref: main.fct_station_daily.aggregation_date > main.dim_dates.date
+
+Ref: main.rpt_station_activity_daily.aggregation_date > main.dim_dates.date

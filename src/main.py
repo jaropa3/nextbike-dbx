@@ -6,7 +6,7 @@ import duckdb
 import pydantic
 import requests
 
-from config import settings
+from config import IngestSettings, LoadSettings, WarehouseSettings
 from ingest import EmptyNetworkResponseError, ingest
 from init_db import init_db
 from loader import load_pending_files
@@ -17,11 +17,12 @@ logger = logging.getLogger(__name__)
 
 
 def run_ingest() -> None:
+    settings = IngestSettings()
     logger.info("ingestion run: start")
     start = time.monotonic()
 
     try:
-        response = ingest(settings.nextbike_api_url)
+        response = ingest(settings.nextbike_api_url, settings.request_timeout_seconds)
         final_path = save_raw(response, settings.pending_raw_data_dir)
     except (
         requests.RequestException,
@@ -46,6 +47,7 @@ def run_ingest() -> None:
 
 
 def run_load() -> None:
+    settings = LoadSettings()
     settings.duckdb_path.parent.mkdir(parents=True, exist_ok=True)
     with duckdb.connect(str(settings.duckdb_path)) as con:
         load_pending_files(
@@ -54,7 +56,8 @@ def run_load() -> None:
 
 
 def run_init_db() -> None:
-    init_db()
+    settings = WarehouseSettings()
+    init_db(settings.duckdb_path, settings.schema_path)
 
 
 # One dispatch table, one place that knows every subcommand name - adding a new stage

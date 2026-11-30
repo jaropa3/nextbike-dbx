@@ -7,7 +7,6 @@ entrypoint for this whole pipeline.
 
 import requests
 
-from config import settings
 from models import NetworkResponse
 
 
@@ -29,8 +28,8 @@ def API_response_validate(payload):
         raise EmptyNetworkResponseError("API returned zero stations for this network")
 
 
-def ingest(url: str):
-    r = requests.get(url, timeout=settings.request_timeout_seconds)
+def ingest(url: str, timeout_seconds: float) -> dict:
+    r = requests.get(url, timeout=timeout_seconds)
     r.raise_for_status()
     payload = r.json()
     API_response_validate(payload)

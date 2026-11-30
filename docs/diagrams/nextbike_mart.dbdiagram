@@ -1,0 +1,73 @@
+{
+  "version": "4.0.0",
+  "darkMode": true,
+  "gridEnabling": false,
+  "currentViewName": null,
+  "defaultView": {
+    "detailLevel": "All",
+    "relationshipMode": "All",
+    "tablePositions": [
+      {
+        "name": "dim_dates",
+        "schemaName": "main",
+        "x": 392.251953125,
+        "y": 393.1146095717884
+      },
+      {
+        "name": "dim_station_history",
+        "schemaName": "main",
+        "x": 392.251953125,
+        "y": 12
+      },
+      {
+        "name": "fct_bike_trips",
+        "schemaName": "main",
+        "x": 912.97705078125,
+        "y": 12
+      },
+      {
+        "name": "fct_bike_flow_hourly",
+        "schemaName": "main",
+        "x": 912.97705078125,
+        "y": 378
+      },
+      {
+        "name": "fct_rebalancing_candidates",
+        "schemaName": "main",
+        "x": 912.97705078125,
+        "y": 648
+      },
+      {
+        "name": "fct_hourly",
+        "schemaName": "main",
+        "x": 912.97705078125,
+        "y": 1014
+      },
+      {
+        "name": "fct_station_daily",
+        "schemaName": "main",
+        "x": 912.97705078125,
+        "y": 1476
+      },
+      {
+        "name": "rpt_station_activity_daily",
+        "schemaName": "main",
+        "x": 912.97705078125,
+        "y": 1906
+      },
+      {
+        "name": "rpt_station_activity_top10",
+        "schemaName": "main",
+        "x": 12,
+        "y": 12
+      }
+    ],
+    "tableGroupCollapseStates": [],
+    "stickyNoteLayouts": [],
+    "referencePaths": [],
+    "elementPositions": [],
+    "groupCollapseStates": [],
+    "linkPaths": []
+  },
+  "views": {}
+}

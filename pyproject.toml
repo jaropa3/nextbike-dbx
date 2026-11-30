@@ -40,3 +40,5 @@ src = ""
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# src/ is not an installed package - modules import each other flat (`from config import ...`).
+pythonpath = ["src"]

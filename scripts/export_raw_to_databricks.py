@@ -15,14 +15,12 @@ Three stages, each independently callable:
 """
 
 import logging
-import os
 from pathlib import Path
 
 import duckdb
 from databricks import sql
 from databricks.sdk import WorkspaceClient
 from databricks.sql.exc import RequestError
-from dotenv import load_dotenv
 from tenacity import (
     before_sleep_log,
     retry,
@@ -30,6 +28,8 @@ from tenacity import (
     stop_after_attempt,
     wait_exponential_jitter,
 )
+
+from config import DatabricksExportSettings
 
 logger = logging.getLogger(__name__)
 
@@ -110,8 +110,8 @@ def load_into_table(
 
 
 def run() -> None:
-    load_dotenv(dotenv_path=PROJECT_ROOT / ".env")
-    token = os.environ["DATABRICKS_TOKEN"]
+    # Unwrapped only here, at the edge where the SDK/connector needs the raw string.
+    token = DatabricksExportSettings().databricks_token.get_secret_value()
 
     export_to_parquet(DUCKDB_PATH, EXPORT_PATH)
     upload_to_volume(EXPORT_PATH, VOLUME_PATH, DATABRICKS_HOST, token)

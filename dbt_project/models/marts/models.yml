@@ -164,6 +164,86 @@ models:
                 min_value: 0
                 max_value: 24
 
+  - name: test_CI_fct_station_daily
+    description: >
+      Daily summary per station: avg/min/max available bikes and empty slots,
+      plus hours_empty/hours_full as a simple outage proxy (a whole hour where
+      every snapshot in it reported 0 bikes / 0 empty slots - see the .sql file
+      for why avg = 0 implies the whole hour, not just one bad reading).
+      Grain: (station_id, aggregation_date).
+
+    tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - station_id
+              - aggregation_date
+
+    columns:
+      - name: station_id
+        description: "Business key of the station, as assigned by citybik.es."
+        tests: [not_null]
+      - name: station_name
+        description: "Current station display name (via int_station_current)."
+      - name: aggregation_date
+        description: "Calendar date of the daily summary."
+        tests: [not_null]
+      - name: is_working_day
+        description: "True for working days (not weekend, not a Polish public holiday)."
+        tests: [not_null]
+      - name: available_bikes_avg
+        description: "Average of int_hourly's hourly available_bikes_avg across the day."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: available_bikes_min
+        description: "Lowest hourly available_bikes_avg observed that day."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: available_bikes_max
+        description: "Highest hourly available_bikes_avg observed that day."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: empty_slots_avg
+        description: "Average of int_hourly's hourly empty_slots_avg across the day."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: hours_observed
+        description: "Number of int_hourly rows (hours) that contributed to this day - low values mean a thin day (e.g. ingestion downtime)."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 1
+                max_value: 24
+      - name: hours_empty
+        description: "Hours that day where the station was fully empty (available_bikes_avg = 0) the whole hour."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+                max_value: 24
+      - name: hours_full
+        description: "Hours that day where the station was fully full (empty_slots_avg = 0) the whole hour."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+                max_value: 24
+
   - name: fct_bike_trips
     description: >
       One row per detected trip: a bike observed at station A, then next observed

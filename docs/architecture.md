@@ -3,6 +3,7 @@
 Snapshoty stacji Veturilo co minutę lądują w S3, skąd dwiema ścieżkami — lokalną (DuckDB) i
 chmurową (Databricks) — trafiają do `raw_nextbike`, a jeden projekt dbt buduje z nich marty.
 Pełny opis i decyzje: [README](../README.md) · operacje: [runbook](runbook.md).
+Schematy tabel (DBML): [raw_nextbike](diagrams/raw_nextbike.dbml) · [marty](diagrams/nextbike_mart.dbml).
 
 ## Przegląd (end-to-end)
 

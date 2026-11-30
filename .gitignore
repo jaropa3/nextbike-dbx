@@ -31,10 +31,11 @@ dbt_project/data/
 # OS
 .DS_Store
 
-# docs/ holds personal learning notes (Obsidian) - only the two project docs are tracked.
+# docs/ holds personal learning notes (Obsidian) - only project docs (architecture, runbook, diagrams) are tracked.
 # docs/* (not docs/) so the ! exceptions below can re-include files inside it.
 docs/*
 !docs/architecture.md
 !docs/runbook.md
+!docs/diagrams/
 
 .databricks
