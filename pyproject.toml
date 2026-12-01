@@ -40,5 +40,7 @@ src = ""
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# src/ is not an installed package - modules import each other flat (`from config import ...`).
+# src/ modules are flat top-level modules (`from config import ...`), not a `src.` package.
+# `uv sync` already installs them editable (hatch sources above); pythonpath makes pytest
+# import them straight from src/ without relying on that install being present/current.
 pythonpath = ["src"]

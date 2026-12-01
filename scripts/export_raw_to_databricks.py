@@ -29,18 +29,12 @@ from tenacity import (
     wait_exponential_jitter,
 )
 
-from config import DatabricksExportSettings
+from config import PROJECT_ROOT, DatabricksExportSettings, WarehouseSettings
 
 logger = logging.getLogger(__name__)
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DUCKDB_PATH = PROJECT_ROOT / "data" / "duckdb" / "nextbike.duckdb"
 EXPORT_PATH = PROJECT_ROOT / "data" / "export" / "raw_nextbike.parquet"
 
-# Non-secret connection identifiers (same values as ~/.dbt/profiles.yml's
-# dbt_project.databricks target) - only the token is a secret, kept in .env.
-DATABRICKS_HOST = "dbc-xxxxxxxx.cloud.databricks.com"
-DATABRICKS_HTTP_PATH = "/sql/1.0/warehouses/7e060f0d875b8781"
 VOLUME_PATH = "/Volumes/workspace/nextbike/raw_landing/raw_nextbike.parquet"
 TARGET_TABLE = "workspace.nextbike.raw_nextbike"
 SOURCE_TABLE = "raw_nextbike"
@@ -110,13 +104,23 @@ def load_into_table(
 
 
 def run() -> None:
+    # Validated before any work starts: a missing DATABRICKS_* key fails here, not after the
+    # Parquet export has already run.
+    settings = DatabricksExportSettings()
+    # Same DuckDB file the pipeline loads into (DUCKDB_PATH in .env). PROJECT_ROOT / keeps a
+    # relative .env value independent of the cwd; an absolute value replaces PROJECT_ROOT.
+    duckdb_path = PROJECT_ROOT / WarehouseSettings().duckdb_path
     # Unwrapped only here, at the edge where the SDK/connector needs the raw string.
-    token = DatabricksExportSettings().databricks_token.get_secret_value()
+    token = settings.databricks_token.get_secret_value()
 
-    export_to_parquet(DUCKDB_PATH, EXPORT_PATH)
-    upload_to_volume(EXPORT_PATH, VOLUME_PATH, DATABRICKS_HOST, token)
+    export_to_parquet(duckdb_path, EXPORT_PATH)
+    upload_to_volume(EXPORT_PATH, VOLUME_PATH, settings.databricks_host, token)
     load_into_table(
-        VOLUME_PATH, TARGET_TABLE, DATABRICKS_HOST, DATABRICKS_HTTP_PATH, token
+        VOLUME_PATH,
+        TARGET_TABLE,
+        settings.databricks_host,
+        settings.databricks_http_path,
+        token,
     )
 
 

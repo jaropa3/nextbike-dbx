@@ -5,20 +5,52 @@ chmurową (Databricks) — trafiają do `raw_nextbike`, a jeden projekt dbt budu
 Pełny opis i decyzje: [README](../README.md) · operacje: [runbook](runbook.md).
 Schematy tabel (DBML): [raw_nextbike](diagrams/raw_nextbike.dbml) · [marty](diagrams/nextbike_mart.dbml).
 
-## Przegląd (end-to-end)
+## Kontekst (big picture)
+
+Wspólny rdzeń, dwa środowiska uruchomieniowe: obie ścieżki czytają ten sam kontrakt plików w S3
+i budują marty tym samym projektem dbt. Szczegóły każdego bloku w sekcjach niżej.
+
+```mermaid
+flowchart LR
+    API(["citybik.es API"])
+    INGEST["Ingest AWS<br/>Lambda co 1 min"]
+    S3[("S3 raw<br/>ingest_date=/ingest_hour=/")]
+    LOCAL["Ścieżka lokalna<br/>DuckDB"]
+    DBX["Ścieżka Databricks<br/>Unity Catalog"]
+    DBT["dbt<br/>1 projekt · 2 targety"]
+    BI["BI"]
+
+    API --> INGEST --> S3
+    S3 --> LOCAL -- "target dev" --> DBT
+    S3 --> DBX -- "target databricks" --> DBT
+    DBT --> BI
+```
+
+## Ingest (AWS) — `infra/aws`
 
 ```mermaid
 flowchart LR
     API(["citybik.es API<br/>veturilo-nextbike-warsaw"])
+    SCHED["EventBridge Scheduler<br/>rate(1 minute)"]
+    LAMBDA["Lambda<br/>Pydantic + Fail Fast"]
+    S3[("S3 raw bucket<br/>ingest_date=/ingest_hour=/&lt;api_ts&gt;.json")]
+    CW["CloudWatch Logs<br/>14 dni"]
 
-    subgraph AWS["AWS — infra/aws"]
-        SCHED["EventBridge Scheduler<br/>rate(1 minute)"]
-        LAMBDA["Lambda<br/>Pydantic + Fail Fast"]
-        S3[("S3 raw bucket<br/>ingest_date=/ingest_hour=/&lt;api_ts&gt;.json")]
-        CW["CloudWatch Logs<br/>14 dni"]
-    end
+    SCHED -.-> LAMBDA
+    API --> LAMBDA --> S3
+    LAMBDA -.-> CW
+```
 
-    subgraph LOCAL["Ścieżka lokalna — src/, scripts/"]
+## Ścieżka lokalna — `src/`, `scripts/`
+
+Granica idempotencji: podział `pending/` → `processed/` + `UNIQUE(hash_payload)` z `ON CONFLICT DO NOTHING`.
+
+```mermaid
+flowchart LR
+    S3[("S3 raw bucket")]
+    API(["citybik.es API"])
+
+    subgraph LOCAL["Ścieżka lokalna"]
         PULL["pull_from_s3.py<br/>kursor StartAfter → state.json"]
         INGEST["main.py ingest<br/>lokalny odpowiednik Lambdy"]
         PENDING["data/raw/pending/"]
@@ -27,11 +59,30 @@ flowchart LR
         RAW_D[("DuckDB<br/>raw_nextbike")]
     end
 
-    subgraph DBX["Databricks — infra/databricks"]
+    DBT["dbt build · target dev<br/>(lokalna kopia repo, ręcznie)"]
+    APP["Streamlit<br/>streamlit-app/app.py"]
+
+    S3 --> PULL --> PENDING
+    API --> INGEST --> PENDING
+    PENDING --> LOAD --> RAW_D
+    LOAD -. po commicie .-> PROCESSED
+    RAW_D --> DBT -- "marty" --> APP
+```
+
+## Ścieżka Databricks — `infra/databricks`
+
+Granica idempotencji: `MERGE` insert-only z oknem bieżąca + poprzednia godzina.
+
+```mermaid
+flowchart LR
+    S3[("S3 raw bucket")]
+
+    subgraph DBX["Databricks"]
         EXT["External location<br/>rola IAM UC"]
         HOURLY["nextbike_hourly_loader<br/>co 1 h · MERGE insert-only<br/>okno: bieżąca + poprzednia h"]
         RAW_X[("workspace.nextbike<br/>raw_nextbike")]
         DAILY["nextbike_daily_dbt<br/>01:30 Europe/Warsaw<br/>freshness → build"]
+        DBT["dbt build · target databricks<br/>SQL Warehouse"]
     end
 
     subgraph GH["GitHub"]
@@ -39,30 +90,13 @@ flowchart LR
         CI["GitHub Actions dbt-ci.yml<br/>push main + PR · bez sekretów<br/>deps → parse → compile"]
     end
 
-    DBT["dbt build<br/>staging → intermediate → marts<br/>+ SCD2 dim_station<br/>(lineage niżej)"]
-    subgraph BI["Warstwa prezentacji"]
-        APP["Streamlit<br/>streamlit-app/app.py"]
-        PBI["Power BI<br/>konektor Databricks"]
-    end
+    PBI["Power BI<br/>konektor Databricks"]
 
-    SCHED -.-> LAMBDA
-    API --> LAMBDA --> S3
-    LAMBDA -.-> CW
-
-    S3 --> PULL --> PENDING
-    API --> INGEST --> PENDING
-    PENDING --> LOAD --> RAW_D
-    LOAD -. po commicie .-> PROCESSED
-
-    S3 --> EXT --> HOURLY --> RAW_X
+    S3 --> EXT --> HOURLY --> RAW_X --> DBT
     REPO -. "git_source: checkout<br/>przy każdym runie" .-> DAILY
     DAILY -. uruchamia .-> DBT
     CI -. "waliduje kod" .-> REPO
-
-    RAW_D -- "target dev<br/>(lokalna kopia repo, ręcznie)" --> DBT
-    RAW_X -- "target databricks" --> DBT
-    DBT -- "marty · dev" --> APP
-    DBT -- "marty · prod<br/>SQL Warehouse" --> PBI
+    DBT -- "marty · prod" --> PBI
 ```
 
 ## Lineage dbt
@@ -83,6 +117,7 @@ flowchart LR
         dc["int_day_coverage<br/>table"]
         sd["int_station_distances<br/>table"]
         ls["stations_last_seen<br/>table"]
+        cal["int_calendar<br/>table"]
     end
 
     subgraph SNAP["snapshots"]
@@ -90,7 +125,7 @@ flowchart LR
     end
 
     subgraph MART["marts"]
-        dd["dim_dates<br/>table"]
+        dd["dim_dates<br/>view"]
         dsh["dim_station_history<br/>view"]
         trips["fct_bike_trips"]
         flow["fct_bike_flow_hourly"]
@@ -104,11 +139,10 @@ flowchart LR
 
     RAW --> stg
     RAW -.-> TEST
-    SEED --> dd
+    SEED --> cal --> dd & hr
     stg --> bs & sc & hr & dc & ls
-    dd --> hr
-    sc --> snap --> dsh
-    dsh --> sd & fh
+    sc --> snap --> dsh & sd
+    dsh --> fh
     bs & sd --> trips --> flow --> reb --> rpt
     sc --> flow & fsd
     hr --> fh & fsd
@@ -120,7 +154,7 @@ flowchart LR
     classDef mart fill:#3f9a5c,stroke:#256b3c,color:#fff
     class RAW,SEED raw
     class stg stage
-    class bs,sc,hr,dc,sd,ls,snap inter
+    class bs,sc,hr,dc,sd,ls,cal,snap inter
     class dd,dsh,trips,flow,fh,fsd,reb,rpt mart
 ```
 
@@ -130,3 +164,5 @@ flowchart LR
 - `[( )]` tabela / plik danych · `[ ]` kod lub job · `([ ])` system zewnętrzny · `{{ }}` test.
 - Kolory w lineage: szary raw/seed · niebieski staging · pomarańczowy intermediate + snapshot · zielony marts.
 - Marty bez dopisku materializacji to `table`.
+- Strzałki idą tylko w dół warstw (raw → staging → intermediate/snapshot → marts); intermediate nigdy nie czyta z martów.
+  Logika współdzielona żyje niżej (`int_calendar`, makro `scd2_is_current`), a marty `dim_*` są jej cienkim kontraktem dla BI.

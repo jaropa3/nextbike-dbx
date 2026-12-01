@@ -10,8 +10,7 @@
 --   "dbt_" sygnalizuje "szczegół silnika", a to ma być stabilna nazwa kontraktu),
 -- - dodaje is_current, żeby konsument nie musiał znać sentinela
 --   timestamptz '9999-12-31' (patrz snapshots/dim_station.yml dbt_valid_to_current)
---   i nie powtarzał tego warunku w każdym query z osobna (tak jak dziś robi to
---   int_station_distances.sql).
+--   i nie powtarzał tego warunku w każdym query z osobna.
 --
 -- Nazwa "dim_station" jest zajęta przez snapshot (nazwy węzłów w dbt są unikalne
 -- globalnie) - stąd dim_station_history: ten model eksponuje PEŁNĄ historię SCD2
@@ -21,10 +20,9 @@
 -- koszt przeliczenia jest znikomy; trzymanie tego jako kolejnej pełnej kopii
 -- tabeli (table) tylko duplikowałoby dane snapshotu bez żadnej korzyści.
 --
--- UWAGA: na dziś nic w pipeline nie czyta z tego modelu - int_station_distances.sql
--- i fct_hourly.sql wciąż czytają bezpośrednio z surowego snapshotu dim_station.
--- To świadoma decyzja z rozmowy (2026-11-09): minimalna zmiana, bez migracji
--- istniejących ref() - do rozważenia osobno, czy przełączyć je na ten wrapper.
+-- Konsumenci: fct_hourly (join point-in-time, mart -> mart) i BI. Modele intermediate
+-- celowo NIE czytają z tego marta (intermediate nie zależy od martów) - one biorą
+-- snapshot dim_station + makro scd2_is_current (macros/scd2.sql).
 -- ==============================================================================
 
 {{ config(materialized='view') }}
@@ -38,8 +36,6 @@ select
     first_observed_at,
     dbt_valid_from as valid_from,
     dbt_valid_to as valid_to,
-    -- timestamptz to DuckDB-owy typ; Databricks ma jeden TIMESTAMP (patrz ten sam fix
-    -- w snapshots/dim_station.yml i stg_veturilo.sql).
-    dbt_valid_to = {{ 'timestamptz' if target.type == 'duckdb' else 'timestamp' }} '9999-12-31' as is_current
+    {{ scd2_is_current('dbt_valid_to') }} as is_current
 from {{ ref('dim_station') }}
 order by station_id, valid_from

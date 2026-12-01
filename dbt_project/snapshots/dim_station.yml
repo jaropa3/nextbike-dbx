@@ -20,6 +20,8 @@ snapshots:
       # `WHERE x BETWEEN dbt_valid_from AND dbt_valid_to` without an `OR ... IS NULL`.
       # Applies prospectively only: existing rows already carrying NULL keep NULL
       # until they're next touched by a real change.
-      # timestamptz to DuckDB-owy typ ze strefą; Databricks ma jeden TIMESTAMP (patrz
-      # ten sam fix w stg_veturilo).
+      # Must stay identical to scd2_high_date() in macros/scd2.sql - custom macros are
+      # NOT available when dbt renders snapshot configs in YAML ("'scd2_high_date' is
+      # undefined", verified with dbt 1.12 on 2026-11-30), so the literal is repeated here.
+      # timestamptz to DuckDB-owy typ ze strefą; Databricks ma jeden TIMESTAMP.
       dbt_valid_to_current: "{{ 'timestamptz' if target.type == 'duckdb' else 'timestamp' }} '9999-12-31'"

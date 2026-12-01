@@ -1,0 +1,37 @@
+# The one dbt profile for this project - local dev, Databricks and CI. Committed on purpose:
+# no secrets live here, only env_var() references.
+#
+# dbt picks this file up because it sits in the cwd (dbt_project/) - run dbt from this
+# directory. Started from the repo root (`--project-dir dbt_project`), dbt falls back to
+# ~/.dbt/profiles.yml instead.
+#
+# dbt does NOT read ../.env itself - env_var() only sees exported variables, e.g.
+# `set -a; source ../.env; set +a` before `dbt build --target databricks`.
+# Only the selected target is rendered, so a missing DATABRICKS_* variable never breaks dev/ci.
+dbt_project:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      # Relative to the dbt process cwd (dbt_project/) - the same file src/main.py writes to.
+      path: "{{ env_var('DBT_DUCKDB_PATH', '../data/duckdb/nextbike.duckdb') }}"
+      threads: 4
+
+    databricks:
+      type: databricks
+      # Defaults = production location. Override the schema per developer (e.g. dbt_<name>)
+      # so a local run never overwrites the tables the nightly job and BI read from.
+      catalog: "{{ env_var('DBT_DATABRICKS_CATALOG', 'workspace') }}"
+      schema: "{{ env_var('DBT_DATABRICKS_SCHEMA', 'nextbike') }}"
+      # No defaults: workspace-specific - fail fast instead of silently hitting a wrong one.
+      host: "{{ env_var('DATABRICKS_HOST') }}"
+      http_path: "{{ env_var('DATABRICKS_HTTP_PATH') }}"
+      token: "{{ env_var('DATABRICKS_TOKEN') }}"
+      threads: 8
+
+    # GitHub Actions only (`--target ci`): no warehouse, no secrets. In-memory DuckDB is enough
+    # for `dbt parse` / `dbt compile`, which validate Jinja/SQL and the ref() graph, not data.
+    ci:
+      type: duckdb
+      path: ":memory:"
+      threads: 1

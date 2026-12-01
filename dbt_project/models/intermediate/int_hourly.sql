@@ -39,7 +39,7 @@ dates as (
         date,
         is_weekend,
         is_holiday
-    from {{ ref('dim_dates') }}
+    from {{ ref('int_calendar') }}
 
 )
     select
@@ -50,7 +50,7 @@ dates as (
         o.available_bikes_avg,
         o.empty_slots_avg,
         o.snapshots_in_hour,
-        -- not (weekend or holiday) - reuses dim_dates' own definitions so "working day"
+        -- not (weekend or holiday) - reuses int_calendar's own definitions so "working day"
         -- means the same thing everywhere in this project, not a second, drifting copy
         -- of the Polish holiday calendar.
         not (d.is_weekend or d.is_holiday) as is_working_day

@@ -1,6 +1,16 @@
 version: 2
 
 models:
+  - name: int_calendar
+    description: >
+      Calendar logic: one row per day 2025-01-01..2027-12-31 with weekend/holiday flags.
+      Lives below marts so intermediate models (int_hourly) never depend on a mart;
+      dim_dates is the consumer-facing wrapper over it.
+    columns:
+      - name: date
+        description: "Calendar date - grain and natural key."
+        tests: [not_null, unique]
+
   - name: int_hourly
     description: >
       One row per station per hour, aggregated (avg) from the raw per-snapshot
@@ -127,7 +137,7 @@ models:
   - name: int_station_distances
     description: >
       Geodesic distance matrix between every pair of currently-active stations
-      (dbt_valid_to is null in dim_station), ~N*N rows. Table in DuckDB, not an
+      (current SCD2 version in the dim_station snapshot, via the scd2_is_current macro), ~N*N rows. Table in DuckDB, not an
       external file - a one-time, rarely-changing lookup, cheap to join against
       instead of recomputing ST_Distance_Spheroid per trip in fct_bike_trips.
 

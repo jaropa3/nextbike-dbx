@@ -24,8 +24,12 @@
 -- - rozszerzenie "spatial" (ST_Distance_Spheroid/ST_Point) nie jest domyślnie
 --   wczytane w DuckDB - dodane INSTALL/LOAD do dbt_project.yml on-run-start.
 -- - dim_station to SCD2 (wiele wersji per station_id w czasie) - CTE poniżej bierze
---   tylko aktualną wersję (dbt_valid_to is null); bez tego filtra CROSS JOIN
---   pomnożyłby pary przez każdą historyczną wersję metadanych każdej stacji.
+--   tylko aktualną wersję (makro scd2_is_current: dbt_valid_to = sentinel 9999-12-31,
+--   nie `is null`); bez tego filtra CROSS JOIN pomnożyłby pary przez każdą
+--   historyczną wersję metadanych każdej stacji.
+-- - czyta snapshot dim_station bezpośrednio, nie mart dim_station_history (2026-11-30):
+--   intermediate nie może zależeć od martów (odwrócenie warstw) - mart to kontrakt
+--   dla BI, a jego zmiana nie może po cichu psuć fct_bike_trips i dalszych modeli.
 -- ==============================================================================
 
 {{ config(materialized='table') }}
@@ -37,11 +41,8 @@ with current_stations as (
         station_name,
         latitude,
         longitude
-    from {{ ref('dim_station_history') }}
-    -- is_current (from the mart wrapper) replaces the raw sentinel comparison
-    -- (timestamptz '9999-12-31') that used to live here directly against the
-    -- dim_station snapshot - see dim_station_history.sql for why.
-    where is_current
+    from {{ ref('dim_station') }}
+    where {{ scd2_is_current('dbt_valid_to') }}
       and latitude is not null
       and longitude is not null
 

@@ -61,5 +61,9 @@ class DatabricksExportSettings(BaseSettings):
 
     model_config = _ENV_FILE_CONFIG
 
+    # Same env var names as dbt_project/profiles.yml's `databricks` target, so the script
+    # and dbt always connect to the same workspace/warehouse - one value, two readers.
+    databricks_host: str  # without https:// - the SQL connector expects a bare hostname
+    databricks_http_path: str
     # SecretStr: repr/str/log output shows '**********', not the token itself.
     databricks_token: SecretStr

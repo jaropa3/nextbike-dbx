@@ -4,8 +4,8 @@ models:
   - name: dim_dates
     description: >
       Date dimension, one row per calendar day from 2025-01-01 to 2027-12-31 (fixed range,
-      not derived from observed ingest data - see comment in the .sql file for why). Joins
-      in Polish public holidays from the hand-maintained holidays seed.
+      not derived from observed ingest data - see comment in the .sql file for why). Thin view
+      over int_calendar (which joins in Polish public holidays from the holidays seed).
 
     columns:
       - name: date
@@ -164,7 +164,6 @@ models:
                 min_value: 0
                 max_value: 24
 
-  - name: test_CI_fct_station_daily
     description: >
       Daily summary per station: avg/min/max available bikes and empty slots,
       plus hours_empty/hours_full as a simple outage proxy (a whole hour where
@@ -403,7 +402,7 @@ models:
         description: "Calendar date of the ranking."
         tests: [not_null]
       - name: is_working_day
-        description: "True when the date is neither a weekend nor a holiday (dim_dates)."
+        description: "True when the date is neither a weekend nor a holiday (int_calendar)."
         tests: [not_null]
       - name: is_complete_day
         description: "False for days without a snapshot in all 24 hours (current day, outages) - ranking not comparable."
