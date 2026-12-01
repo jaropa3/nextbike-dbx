@@ -37,5 +37,10 @@ docs/*
 !docs/architecture.md
 !docs/runbook.md
 !docs/diagrams/
+# dbdiagram.io editor state (table x/y positions, dark mode) - not schema; *.dbml is the source.
+*.dbdiagram
 
 .databricks
+
+# Claude Code instructions - local only
+CLAUDE.md
