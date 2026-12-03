@@ -22,6 +22,12 @@ clean-targets:         # directories to be removed by `dbt clean`
   - "target"
   - "dbt_packages"
 
+vars:
+  # Fewest snapshots an hour needs to count as covered (Lambda fires ~60/hour). Shared by
+  # int_hourly (drops thinner hours) and assert_raw_nextbike_previous_day_complete (reports
+  # them), so both always apply the same threshold.
+  raw_min_snapshots_per_hour: 50
+
 # Both hooks below are DuckDB-only statements (TimeZone assignment syntax, spatial
 # extension) that error out verbatim on other adapters - dispatched per target.type
 # inside the macros themselves (see macros/set_session_timezone.sql,

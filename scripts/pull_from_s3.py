@@ -21,9 +21,10 @@ from pathlib import Path
 
 import boto3
 
+from config import S3PullSettings
+
 logger = logging.getLogger(__name__)
 
-BUCKET = "nextbike-duckdb-raw-915238109570"
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 STATE_PATH = PROJECT_ROOT / "data" / "raw" / "state.json"
 PENDING_DIR = PROJECT_ROOT / "data" / "raw" / "pending"
@@ -43,9 +44,9 @@ def write_cursor(key: str) -> None:
     tmp_path.replace(STATE_PATH)
 
 
-def list_new_keys(s3, after_key: str | None) -> list[str]:
+def list_new_keys(s3, bucket: str, after_key: str | None) -> list[str]:
     paginator = s3.get_paginator("list_objects_v2")
-    kwargs = {"Bucket": BUCKET}
+    kwargs = {"Bucket": bucket}
     if after_key:
         kwargs["StartAfter"] = after_key
     return [
@@ -55,12 +56,12 @@ def list_new_keys(s3, after_key: str | None) -> list[str]:
     ]
 
 
-def pull() -> None:
+def pull(bucket: str) -> None:
     s3 = boto3.client("s3")
     cursor = read_cursor()
     logger.info("pull: cursor=%s", cursor)
 
-    keys = list_new_keys(s3, cursor)
+    keys = list_new_keys(s3, bucket, cursor)
     if not keys:
         logger.info("pull: no new objects")
         return
@@ -68,7 +69,7 @@ def pull() -> None:
     for key in keys:
         dest = PENDING_DIR / key
         dest.parent.mkdir(parents=True, exist_ok=True)
-        s3.download_file(BUCKET, key, str(dest))
+        s3.download_file(bucket, key, str(dest))
 
     # Cursor advances only after every key in this batch has downloaded - if
     # download_file raises partway, this line never runs, so the next run
@@ -82,4 +83,4 @@ if __name__ == "__main__":
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s"
     )
-    pull()
+    pull(S3PullSettings().raw_bucket_name)

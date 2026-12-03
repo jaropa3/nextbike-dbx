@@ -1,12 +1,12 @@
 -- Manual backfill of one whole ingest_date from S3 into raw_nextbike (run per day, by hand).
 -- Deployed by Terraform as the saved query "nextbike_backfill_raw" - table and bucket names are
 -- rendered by templatefile() at apply time, so open that query in the SQL Editor instead of pasting this file.
--- Use when the hourly job missed more than its 2h window (job paused/failed, Lambda outage).
--- Same idempotent insert-only MERGE as merge_raw_nextbike.sql, so overlapping with hours the
+-- Use when the daily job missed two or more nights in a row (its 3-day window heals only one).
+-- Same idempotent insert-only MERGE as merge_raw_nextbike.sql, so overlapping with days the
 -- job already loaded is safe; re-running the same day inserts 0 rows.
 -- read_files() on the day folder recurses into its ingest_hour= subfolders, so the hour is
 -- taken from the file path - there is no :trigger_ts here.
--- Parameters: :schema (same literal as the hourly query), :backfill_date ('YYYY-MM-DD').
+-- Parameters: :schema (same literal as the loader query), :backfill_date ('YYYY-MM-DD').
 MERGE INTO ${raw_table} AS target
 USING (
   SELECT

@@ -13,7 +13,7 @@ i budują marty tym samym projektem dbt. Szczegóły każdego bloku w sekcjach n
 ```mermaid
 flowchart LR
     API(["citybik.es API"])
-    INGEST["Ingest AWS<br/>Lambda co 1 min"]
+    INGEST["Ingest AWS<br/>Lambda"]
     S3[("S3 raw<br/>ingest_date=/ingest_hour=/")]
     LOCAL["Ścieżka lokalna<br/>DuckDB"]
     DBX["Ścieżka Databricks<br/>Unity Catalog"]
@@ -71,7 +71,7 @@ flowchart LR
 
 ## Ścieżka Databricks — `infra/databricks`
 
-Granica idempotencji: `MERGE` insert-only z oknem bieżąca + poprzednia godzina.
+Granica idempotencji: `MERGE` insert-only z oknem 3 dni UTC (dzień startu + 2 poprzednie).
 
 ```mermaid
 flowchart LR
@@ -79,9 +79,9 @@ flowchart LR
 
     subgraph DBX["Databricks"]
         EXT["External location<br/>rola IAM UC"]
-        HOURLY["nextbike_hourly_loader<br/>co 1 h · MERGE insert-only<br/>okno: bieżąca + poprzednia h"]
+        LOADER["task nextbike_loader<br/>MERGE insert-only<br/>okno: 3 dni UTC"]
         RAW_X[("workspace.nextbike<br/>raw_nextbike")]
-        DAILY["nextbike_daily_dbt<br/>01:30 Europe/Warsaw<br/>freshness → build"]
+        DAILY["nextbike_daily_dbt<br/>01:30 Europe/Warsaw<br/>loader → build → test kompletności"]
         DBT["dbt build · target databricks<br/>SQL Warehouse"]
     end
 
@@ -92,9 +92,10 @@ flowchart LR
 
     PBI["Power BI<br/>konektor Databricks"]
 
-    S3 --> EXT --> HOURLY --> RAW_X --> DBT
+    S3 --> EXT --> LOADER --> RAW_X --> DBT
     REPO -. "git_source: checkout<br/>przy każdym runie" .-> DAILY
-    DAILY -. uruchamia .-> DBT
+    DAILY -. 1 .-> LOADER
+    DAILY -. 2 .-> DBT
     CI -. "waliduje kod" .-> REPO
     DBT -- "marty · prod" --> PBI
 ```

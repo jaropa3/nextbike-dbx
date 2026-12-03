@@ -55,6 +55,16 @@ class WarehouseSettings(BaseSettings):
     schema_path: Path
 
 
+class S3PullSettings(BaseSettings):
+    """scripts/pull_from_s3.py only - optional, so it is not part of the .env.example
+    contract test; the local pipeline (API -> disk -> DuckDB) never touches S3."""
+
+    model_config = _ENV_FILE_CONFIG
+
+    # Same env var name as the Lambda that writes to this bucket (infra/aws/main.tf).
+    raw_bucket_name: str
+
+
 class DatabricksExportSettings(BaseSettings):
     """scripts/export_raw_to_databricks.py only - optional, so it is not part of the
     .env.example contract test; the local pipeline never requires a Databricks token."""

@@ -1,34 +1,29 @@
-# Pipeline danych dla systemu rowerów miejskich Veturilo
+## Veturilo: pipeline danych o systemie rowerów miejskich
 
-Veturilo to warszawski system rowerów publicznych obsługiwany przez operatora Nextbike na zlecenie miasta stołecznego Warszawy. Natomiast agregatorem danych jest CityBikes API.
+Veturilo to warszawski system rowerów publicznych obsługiwany przez operatora Nextbike. Natomiast agregatorem danych jest CityBikes API. API pokazuje tylko aktualny stan na stacjach. Pipeline co minutę zapisuje snapshoty dla ok 350 stacji, buduje z tego historię i odtwarza przejazdy na podstawie zmian położenia rowerów. Pipeline działa na AWS i Databricks, a lokalnie uruchomisz go na DuckDB, bez konta w chmurze.
 
-Nextbike - zarządza rowerami, stacjami, infrastrukturą i aplikacją w Warszawie.
+## Projekt dostarcza infromacji o:
 
-CityBikes API - pobiera dane z publicznych źródeł operatorów i udostępnia je pod jednolitym adresem http://citybik.es
-
-Projekt korzysta z danych wystawianych tylko dla Warszawy pod adresem https://api.citybik.es/v2/networks/veturilo-nextbike-warsaw
-
-Projekt dostarcza odpowiedzi o:
 - Historii i aktywności stacji w zależności od dni tygodnia i dni ustawowo wolnych od pracy.
-- skąd, dokąd i w jakich godzinach najczęściej przemieszczają się użytkownicy.
-- które stacje są kandydatami do rebalansingu.
+- Skąd, dokąd i w jakich godzinach najczęściej przemieszczają się użytkownicy.
+- Które stacje są kandydatami do rebalansingu.
+- Na których stacjach najczęściej brakuje rowerów.
 
 ## Architektura
 
-Snapshoty stacji Veturilo pobierane są co minutę i lądują w buckecie S3 na AWS. Następnie loader ściąga pliki do warehouse systemu Databricks, gdzie projekt dbt modeluje dane i buduje z nich marty, które służą do zbudowania systemu analitycznego. Możliwa jest też alternatywna ścieżka lokalna gdzie Databricks jest zastąpiony DuckDB.
+Snapshoty stacji pobierane są co minutę i lądują w buckecie S3 na AWS. Następnie loader ściąga pliki do warehouse systemu Databricks, gdzie projekt dbt modeluje dane i buduje z nich marty, które służą do zbudowania systemu analitycznego. W ścieżce lokalnej Databricks jest zastąpiony DuckDB.
 
 Oba środowiska czytają ten sam kontrakt plików w S3 i budują marty tym samym projektem dbt.
 
 ```mermaid
 flowchart LR
     API(["citybik.es API"])
-    INGEST["Ingest AWS<br/>Lambda co 1 min"]
+    INGEST["Ingest AWS<br/>Lambda"]
     S3[("Landing zone<br/>Bucket S3")]
     LOCAL["Ścieżka lokalna<br/>DuckDB"]
     DBX["Ścieżka Databricks<br/>Unity Catalog"]
     DBT["dbt"]
     BI["BI"]
-
     API --> INGEST --> S3
     S3 --> LOCAL -- "target dev" --> DBT
     S3 --> DBX -- "target databricks" --> DBT
@@ -37,73 +32,112 @@ flowchart LR
 
 Szczegóły każdej ścieżki i projektu dbt: [docs/architecture.md](docs/architecture.md) · operacje: [docs/runbook.md](docs/runbook.md).
 
+## Technologie
+
+- Ingest - Python, Pydantic, AWS Lambda, EventBridge Scheduler
+- Landing zone - Amazon S3 (JSON, partycje po dacie i godzinie)
+- Warehouse - Databricks (Unity Catalog, SQL Warehouse, Jobs), lokalnie DuckDB
+- Transformacje i testy danych - dbt (dbt-databricks, dbt-duckdb, dbt_utils)
+- Wizualizacja - Streamlit, Plotly, Folium, opcjonalnie Power BI
+- Monitoring i alerty - CloudWatch, SNS, testy dbt
+- Infrastruktura - Terraform, AWS IAM
+- Repozytorium - GitHub (nocny job Databricks pobiera z niego modele dbt)
+- CI i jakość kodu - GitHub Actions, pre-commit, ruff, gitleaks, pytest, uv
+
 ## Jak uruchomić
 
-Wymagania: [uv](https://docs.astral.sh/uv/) (sam pobierze Pythona 3.14 z `.python-version`). Ścieżka lokalna nie potrzebuje konta AWS ani Databricks.
-Wszystkie komendy uruchamiaj z katalogu głównego repo (ścieżki w `.env` są względne).
+Wymagania: [uv](https://docs.astral.sh/uv/) (sam pobierze Pythona 3.14 z `.python-version`). Wszystkie komendy uruchamiaj z katalogu głównego repo (ścieżki w `.env` są względne).
 
 ```bash
-# 1. zależności
+# 1. repozytorium
+git clone https://github.com/jaropa3/nextbike-dbx.git
+cd nextbike-dbx
+
+# 2. zależności
 uv sync
 
-# 2. zmienne środowiskowe - wartości z .env.example działają lokalnie bez zmian
+# 3. zmienne środowiskowe - wartości z .env.example działają lokalnie bez zmian
 cp .env.example .env
 chmod 600 .env
 
-# 3. tabela raw_nextbike w DuckDB (krok deployu, jednorazowo)
+# 4. tabela raw_nextbike w DuckDB (krok deployu, jednorazowo)
 uv run python src/main.py init-db
 
-# 4. pobierz snapshot z API i załaduj go do DuckDB
+# 5. pobierz snapshot z API i załaduj go do DuckDB
 uv run python src/main.py ingest
 uv run python src/main.py load
 
-# 5. dbt: seedy + modele + snapshot SCD2 + testy
+# 6. dbt: seedy + modele + snapshot SCD2 + testy
 cd dbt_project
 uv run dbt deps
 uv run dbt build
 cd ..
 
-# 6. dashboard -> http://localhost:8501
+# 7. dashboard -> http://localhost:8501
 uv run streamlit run streamlit-app/app.py
 ```
 
-Czego się spodziewać:
-- jeden `ingest` to jeden snapshot (ok. 350 stacji). Marty godzinowe potrzebują ponad 20 snapshotów na godzinę, więc po pierwszym przebiegu są prawie puste. Historię zbierasz, uruchamiając `ingest` + `load` cyklicznie (np. cron co minutę) albo pobierając gotowe pliki z S3: `bash scripts/pull_from_s3_and_load.sh` (wymaga uprawnień AWS);
-- `dbt build` kończy się 1 ostrzeżeniem `assert_raw_nextbike_previous_day_complete` - w targecie dev to `warn`, nie błąd, dopóki nie ma pełnego poprzedniego dnia;
-- od grudnia do lutego Veturilo ma przerwę zimową: API zwraca wtedy ciągle ten sam zamrożony snapshot, a kolejne `ingest` nadpisują ten sam plik (idempotencja po timestampie API).
+## Dane i modelowanie (Data & modeling)
 
-Ścieżka Databricks (`--target databricks`, joby w `infra/databricks/`) jest opisana w [docs/architecture.md](docs/architecture.md).
+- Projekt pobiera dane z publicznego CityBikes API. Dane są aktualizowane co minutę. Dla Warszawy są dostępne pod adresem https://api.citybik.es/v2/networks/veturilo-nextbike-warsaw
+- odpowiedzi z serwera są w formacie JSON. Sprwadzone curl -i -> content-type: application/json
+- rekordy mają zagnieżdzoną strukturę
 
-## Jak działa
+network
+└── stations[]
+    ├── id, name, latitude, longitude, timestamp, free_bikes, empty_slots
+    └── extra
+        ├── uid, number, slots
+        └── bike_uids[]
 
-TODO: krótki opis przepływu danych (bronze -> silver -> gold), patrz [docs/architecture.md](docs/architecture.md).
+- Dane pobiera wywołanie funkcji 'ingest'. Funkcja powoduje pobieranie jednego snapshota i zapisanie pełnej odpowiedzi z API do surowego pliku *.json. Na AWS jest to EventBridge Scheduler wywołujący lambdę co minutę. Lokalnie możliwe jest ręczne wywoływanie 'main.py ingest' lub pobieranie plików gotowym skryptem z S3: `bash scripts/pull_from_s3_and_load.sh` (wymaga uprawnień AWS)
+- pliki partycjonowane są po dacie i godzienie. Timestamp z API jest w UTC.
+- Orkiestrator (Job) raz dziennie ściąga pliki z bucketu S3 do SQL warehouse systemu Databricks i wgrywa do bazy. Lokalnie 'main.py load'
+-
 
-## Decisions & trade-offs
+## Jakość i testy (Data quality & testing)
+
+- Pydantic sprawdza strukturę odpowiedzi API (`network.stations[]`, `timestamp` każdej stacji), a pusta lista stacji przerywa ingest. Błędny snapshot nie trafia do landing zone.
+- Testy danych dbt
+  - `not_null`, `unique`, zakresy wartości i unikalność ziarna (grain) w modelach;
+  - `assert_raw_nextbike_previous_day_complete` sprawdza, czy każda godzina poprzedniego dnia ma co najmniej 50 snapshotów. Ten sam próg (`raw_min_snapshots_per_hour` w `dbt_project.yml`) odrzuca niepełne godziny w `int_hourly`. W targecie `dev` test daje ostrzeżenie, więc po Quick starcie 1 WARN jest oczekiwany;
+  - `dbt source freshness` działa przed nocnym `dbt build` na Databricks: ostrzeżenie po 2 h bez nowych danych, błąd po 6 h.
+- pytest sprawdza, czy `.env.example` zawiera wszystkie wymagane klucze.
+- Pre-commit uruchamia ruff i gitleaks, a CI `dbt parse` i `dbt compile`. Brakuje testów `storage.py` i `loader.py`.
+
+**Alerty.**
+
+- Ingest: alarm CloudWatch wysyła e-mail przez SNS, gdy najnowszy snapshot ma ponad 15 minut albo brakuje udanych przebiegów Lambdy. Wykrycie trwa do ok. 30 minut. W przerwie zimowej e-maile wycisza `off_season = true`.
+- Databricks: e-mail po nieudanym jobie (jeden nocny job: loader → dbt build → test kompletności).
+
+## Decyzje i kompromisy(Design decisions & trade-offs)
 
 - DuckDB zamiast Postgres/Snowflake, bo projekt jednoosobowy i lokalny — kosztem braku współbieżnego dostępu wielu userów.
 - Plik ma w nazwie czas z `stations[0]["timestamp"]` zamiast `now()`. Sprawdziłem empirycznie, że czas stacji zmienia się tylko co minutę, a kolejność stacji się nie zmienia.
 - Lambda (`infra/aws/lambda/lambda_handler.py`) celowo duplikuje logikę ingestu z `src/` (modele Pydantic, walidacja, parsowanie timestampu, format klucza `ingest_date=/ingest_hour=/<ts>.json`) zamiast ją importować, bo `src/config.py::IngestSettings` zakłada lokalny dysk (`pending_raw_data_dir`), które w Lambdzie nie mają sensu, a to ~30 linii czystej logiki („duplication is cheaper than the wrong abstraction”). Kosztem jest ryzyko rozjazdu: format klucza to kontrakt między Lambdą, `pull_from_s3.py` i loaderem, więc zmiana w jednym miejscu musi trafić do drugiego. Odrzucona alternatywa: jeden plik z `if local / if aws`, bo gałęzie środowiskowe rozlewają się po logice i zip Lambdy wiózłby zależności lokalne. Docelowo: wspólny czysty moduł (`build_snapshot_key`, modele) + dwa cienkie adaptery zapisu (dysk / S3).
+- dla godzinowych agregacji celowo odrzucamy agregaty gdzie liczba snaphotów w godzinie jest mniejsza niż 50. Jako nie pełne dane.
 
-**Poza zakresem (świadomie):** disaster recovery, formalne SLO/error budget, feature flags, testy wydajnościowe, exactly-once — nieproporcjonalne do skali tego projektu.
+## Znane ograniczenia i poza zakresem (świadomie):
+
+- brak orkierstratora do lokalnego runu.
+ disaster recovery, formalne SLO/error budget, feature flags, testy wydajnościowe.
+- rezygnuje station.extra.uid i station.extra.number... celowo nie dociągane do modelu, bo nic z niego nie krozysta (KISS) ... to pola z API citybik.es - dla sieci oparte na Nextbike (jak Veturilo) to numer stacji używany w systemie/aplikacji Nextbike (ten, który widzisz na fizycznej stacji albo w ich appce), odrębny od station_id
+- od grudnia do lutego Veturilo ma przerwę zimową: API zwraca wtedy ciągle ten sam zamrożony snapshot, a kolejne `ingest` nadpisują ten sam plik (idempotencja po timestampie API).
+- Marty godzinowe potrzebują co najmniej 50 snapshotów na godzinę, więc po pierwszym przebiegu są prawie puste.
+- Jak pogoda wpływa na popyt. Wymagałoby to zbierania danych pogodowych i porównywania z istniejącymi modelami.
 
 ## Co bym poprawił
 
-- **Testy kodu.** pytest pokrywa dziś tylko walidację configu (`tests/test_config.py`). Brakuje testów `storage.py` / `loader.py` (idempotencja ponownego `load`, przenoszenie do `processed/`) na fixture'ach z nagranymi odpowiedziami API.
-- **Hourly loader na Databricks nie nadrabia przerw.** Czyta tylko bieżącą i poprzednią godzinę, więc po przestoju dłuższym niż 1 h starsze foldery trzeba doładować ręcznie. Docelowo: Auto Loader albo `COPY INTO`, które same pamiętają wczytane pliki.
-- **Alert przy ingeście.** Awarię Lambdy wykrywa dziś dopiero nocny `dbt source freshness`, czyli z opóźnieniem do doby. Lepiej: alarm CloudWatch na `Errors` Lambdy albo na brak nowych obiektów w S3.
+- **Loader na Databricks nadrabia tylko krótkie przerwy.** Czyta 3 dni UTC (dzień startu + 2 poprzednie), więc sam naprawia jedną nieudaną noc, a po dłuższym przestoju starsze dni trzeba doładować ręcznie. Docelowo: Auto Loader albo `COPY INTO`, które same pamiętają wczytane pliki.
 - **Wspólny moduł ingestu.** Lambda i `src/` duplikują logikę (patrz Decisions). Docelowo: jeden czysty moduł + dwa cienkie adaptery zapisu (dysk / S3).
 - **`docker compose up`** zamiast ręcznego Quick startu. Ten sam przebieg jako job w CI, który sprawdza, że projekt startuje po świeżym `git clone`.
 - **Narzędzie do migracji.** DDL `raw_nextbike` żyje w `schema.sql` stosowanym przez `init-db`. Przy zmianach schematu lepsze byłyby wersjonowane migracje.
+- tabela, która zapisują wyniki runów i testów.
 
--------------------------
-standardowe rozwiązanie w realnej pracy: jeśli widok jest kosztowny i ma wielu konsumentów (testy + downstream modele), materializuje się go jako table ({{ config(materialized='table') }}), płacąc koszt raz na dbt run, a nie N razy na każde zapytanie.
-----------------------------
-rezygnuje station.extra.uid i station.extra.number... celowo nie dociągane do modelu, bo nic z niego nie krozysta (KISS) ... to pola z API citybik.es - dla sieci oparte na Nextbike (jak Veturilo) to numer stacji używany w systemie/aplikacji Nextbike (ten, który widzisz na fizycznej stacji albo w ich appce), odrębny od station_id
 -----------------------------
 konwencja "staging = view" (którą masz w wielu dbt style guide'ach) zakłada, że staging to lekki pass-through. Tutaj stg_veturilo robi realną, kosztowną transformację (UNNEST + parsing), nie tylko SELECT kolumn — to złamanie założenia, na którym stoi ta konwencja. Konwencje są dobre, dopóki trzymają się swoich założeń; gdy model w stagingu faktycznie coś "robi" (nie tylko przemianowuje kolumny), warto zapytać, czy wciąż powinien być widokiem.
 -----------------------------
-<20 snaphotów w godzinie odrzucamy celowo odrzucamy
-------------------------------
+
 dbt source freshness działa w models/staging/source.yml
 
 loaded_at_field: "(ingest_date + interval (ingest_hour) hour) at time zone 'UTC'"
@@ -210,8 +244,6 @@ Gdzie to się nie domyka (warto znać na rozmowę):
 
 Przerwa dłuższa niż 1h. Job spauzowany albo padnięty o 14:00 i 15:00 → run o 16:00 czyta tylko foldery 16 i 15. Folder 14 nie zostanie nigdy wczytany automatycznie, bo nie ma mechanizmu nadrabiania (ang. catch-up). Trzeba ręcznie odpalić run_now z nadpisanym trigger_ts.
 ------------------------------------------------
-Inkrementalność chroni transformację, ale nie chroni testów ani modeli table. Przy rosnącej historii nocny build zwalnia z tygodnia na tydzień, choć dzienny przyrost danych się nie zmienia, a modele są "inkrementalne". To bardzo częsty problem w realnych projektach. Dzisiejszy build już to pokazuje: na najwolniejszej liście są właśnie testy pełnotabelowe i jedyny duży model table.
-------------------------------------------------
 external Volume na własnym buckecie S3, bo:
 
 masz pełną kontrolę: lifecycle policies (Glacier), szyfrowanie kluczem KMS, replikację, Object Lock na raw;
@@ -233,16 +265,22 @@ Pełny obraz unu (357 s): start compute joba 175 s → klonowanie, dbt deps, par
 Daily run robi to, co miał: zadanie dbt_freshness_check uruchamia się przed dbt_build (jobs.tf), więc przy nieświeżym źródle marty się nie budują. To dobry wzorzec: bramka jakości (ang. quality gate) przed transformacją.
 
 -----------------------------------------------
-Od 1 grudnia w Warszawie Veturilo jest niedostępne – sezon zakończył się 30 listopada i rowery wróciły do magazynów na trzymiesięczną przerwę zimową
+Od 1 grudnia w Warszawie Veturilo jest niedostępne – sezon zakończył się 30 listopada i rowery wróciły do magazynów na trzymiesięczną przerwę zimową. Od tego czasu API przestaje wystawiać nowe snaphoty co minutę. Żeby przetwarzać dane w tym okresie można zmienić nerwork id (zmiana NEXTBIKE_API_URL w env) np. na metrorower. To system na Śląsku, który działa całym rokiem.
+
+Przy zmianie na metrorower trzeba wówczas zmienić test `not_null` na `slots_at_station` / `empty_slots_avg` z `severity: warn` zamiast domyślnego `error`. Test na sieci Metrorower pokazał (1 z 944) stację z `empty_slots = null`, przy której realnie stoją rowery - najpewniej strefa parkowania bez stojaków.
+-----------------------------------------------
+Dlaczego nie 7 dni? Każdy dodatkowy dzień naprawia jedną kolejną nieudaną noc, ale co noc płacisz za ponowne czytanie tych samych plików. Po awarii dostajesz maila, więc masz dobę na reakcję, zanim padnie druga noc. Dłuższe przerwy załatwia backfill.
+
+W firmach to się nazywa okno wsteczne (ang. lookback window) i dobiera się je do tego, jak szybko zespół reaguje na awarie. Na weekend bez dyżuru lepsze byłyby 4-5 dni. Auto Loader i COPY INTO omijają ten problem, bo pamiętają wczytane pliki.
 -----------------------------------------------
 
 TODO.
 
+co oznacza znormalizowana baza vs denormaliza
+
 ingest z api przez eventbridge na aws co minute do bucketu na s3 -> tworzymy role IAM na aws dla bucketu s3 -> dbx catalog, create credencial, create an external location -> tworzymy 1h job loadera na dbx -> integracja dbx z github -> tworzymy drugi job na dbx dbt source freshness i dbt build (modele dbt na githubie). 1x dziennie o 1 w nocy -> alert na maila w razie fail -> Access tokens na dbc dla powerBI -> partner connect integration na dbx dla power BI desktop.
 
 sprzawdzic jak działa CDC i architektura event-driven IRL
--------------------------------------------------
-Na rozmowie dobrze brzmi: „mam freshness jako bramkę, ale wiem, że wykrywa awarię z opóźnieniem do doby, dlatego dodałbym alert przy ingeście”.
 -------------------------------------------------
 przypomniec sobie schemat odpowiedzi na rozne scenariusze awarii.
 Framework odpowiedzi - scenariusze awarii.md (WYSOKI, poz. 22 w MOC Rekrutacja)

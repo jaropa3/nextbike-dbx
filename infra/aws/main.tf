@@ -128,6 +128,10 @@ resource "aws_scheduler_schedule" "ingest_every_minute" {
 
   schedule_expression = "rate(1 minute)"
 
+  # Veturilo winter break (Dec-Feb): the API serves a frozen snapshot, so ingest is
+  # paused. Flip back to "ENABLED" before the season reopens on March 1.
+  state = "DISABLED"
+
   target {
     arn      = aws_lambda_function.ingest.arn
     role_arn = aws_iam_role.scheduler_invoke.arn

@@ -61,14 +61,14 @@ models:
                 min_value: 0
       - name: snapshots_in_hour
         description: >
-          Number of raw snapshots that went into the hourly average. Always > 20 -
-          hours at or below that floor are filtered out by the model's HAVING
-          clause before they ever reach this table.
+          Number of raw snapshots that went into the hourly average. Always at least
+          var raw_min_snapshots_per_hour (dbt_project.yml) - hours below that floor are
+          filtered out by the model's HAVING clause before they ever reach this table.
         tests:
           - not_null
           - dbt_utils.accepted_range:
               arguments:
-                min_value: 21
+                min_value: "{{ var('raw_min_snapshots_per_hour') }}"
                 max_value: 60
 
   - name: int_station_current

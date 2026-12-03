@@ -4,7 +4,10 @@
 --
 -- error only on databricks, where the load is scheduled; on dev (DuckDB) raw is filled by a
 -- manual S3 pull, so a gap there usually means "didn't pull yesterday", not a broken pipeline.
-{{ config(severity = 'error' if target.name == 'databricks' else 'warn') }}
+--
+-- target.type, not target.name: the Databricks job generates its own profile and calls the
+-- target 'databricks_cluster', so a check on the name silently fell back to warn there.
+{{ config(severity = 'error' if target.type == 'databricks' else 'warn') }}
 
 with expected_hours as (
 
@@ -35,4 +38,4 @@ left join loaded_per_hour as l
     on l.ingest_hour = e.ingest_hour
 -- Lambda fires every minute (~60/hour); single lost minutes are normal (2026-11-10 had 1439),
 -- so the default allows up to 10 missing snapshots per hour before failing.
-where coalesce(l.snapshot_count, 0) < {{ var('raw_min_snapshots_per_hour', 50) }}
+where coalesce(l.snapshot_count, 0) < {{ var('raw_min_snapshots_per_hour') }}

@@ -1,0 +1,5 @@
+# Copy to terraform.tfvars (gitignored) and fill in.
+alert_email = "you@example.com"
+
+# true during the Veturilo winter break (Dec-Feb) - mutes the freshness alarm emails.
+off_season = false

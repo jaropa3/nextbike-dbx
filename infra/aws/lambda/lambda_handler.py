@@ -18,7 +18,8 @@ swallowed.
 
 import json
 import logging
-from datetime import datetime
+import sys
+from datetime import UTC, datetime
 
 import boto3
 import requests
@@ -27,6 +28,17 @@ from pydantic_settings import BaseSettings
 
 logging.getLogger().setLevel(logging.INFO)
 logger = logging.getLogger(__name__)
+
+# Input for the CloudWatch metric filter in infra/aws/alerting.tf. JSON filter patterns
+# only match a log event that is a bare JSON object, but the runtime's root handler
+# prefixes every line with "[INFO]\t<time>\t<request_id>\t" - so this logger writes
+# straight to stdout, unformatted, and does not propagate to root (no duplicate line).
+run_summary_logger = logging.getLogger("ingest.run_summary")
+_run_summary_handler = logging.StreamHandler(sys.stdout)
+_run_summary_handler.setFormatter(logging.Formatter("%(message)s"))
+run_summary_logger.addHandler(_run_summary_handler)
+run_summary_logger.propagate = False
+run_summary_logger.setLevel(logging.INFO)
 
 s3 = boto3.client("s3")
 
@@ -90,5 +102,21 @@ def handler(event, context):
         ContentType="application/json",
     )
 
-    logger.info("ingestion run: ok stations=%d key=%s", len(stations), key)
+    # Computed after put_object on purpose: monitoring code must never cost a snapshot.
+    # An HTTP 200 with a frozen snapshot is not an error, so staleness is reported as a
+    # metric (alarmed in alerting.tf) instead of raised - the file still lands in S3.
+    source_lag_seconds = round((datetime.now(UTC) - ts).total_seconds())
+    run_summary_logger.info(
+        json.dumps(
+            {
+                "event": "ingestion_run",
+                "status": "ok",
+                "request_id": context.aws_request_id,
+                "stations": len(stations),
+                "key": key,
+                "source_timestamp": ts.isoformat(),
+                "source_lag_seconds": source_lag_seconds,
+            }
+        )
+    )
     return {"stations": len(stations), "key": key}

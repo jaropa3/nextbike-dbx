@@ -29,7 +29,7 @@ observed as (
     -- an API gap) is a thin, unreliable average - drop it entirely instead of
     -- publishing a number nobody should trust. HAVING, not a separate WHERE on top
     -- of this CTE, since snapshots_in_hour is itself the aggregate being filtered.
-    having count(*) > 20
+    having count(*) >= {{ var('raw_min_snapshots_per_hour') }}
 
 ),
 

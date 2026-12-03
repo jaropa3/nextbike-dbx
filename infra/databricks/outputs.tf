@@ -1,8 +1,4 @@
-output "loader_job_id" {
-  value = databricks_job.nextbike_hourly_loader.id
-}
-
-output "dbt_job_id" {
+output "daily_job_id" {
   value = databricks_job.nextbike_daily_dbt.id
 }
 

@@ -13,7 +13,7 @@
 //
 // Dwa silniki, jedna struktura kolumn:
 //   dev   DuckDB      main.raw_nextbike, ładuje src/main.py load (INSERT … ON CONFLICT DO NOTHING)
-//   prod  Databricks  workspace.nextbike.raw_nextbike, ładuje job godzinowy (MERGE insert-only)
+//   prod  Databricks  workspace.nextbike.raw_nextbike, ładuje job dzienny (MERGE insert-only)
 // Typy poniżej pochodzą z DuckDB (information_schema). Typy po stronie Databricks
 // (from_json + Parquet z eksportu) NIE zostały zweryfikowane kolumna po kolumnie.
 
@@ -59,7 +59,7 @@ Table main.raw_nextbike {
   `stations[].timestamp` jako VARCHAR celowo: parsowanie do TIMESTAMPTZ robi staging, raw nie
   może odrzucić pliku przez format daty (ang. schema-on-read).
   ''']
-  ingest_date date [note: 'Data zdarzenia w UTC = partycja Hive `ingest_date=` (lokalnie z nazwy folderu, w Databricks z okna trigger_ts). Pochodzi z `stations[0].timestamp` z API, nie z zegara Lambdy.']
+  ingest_date date [note: 'Data zdarzenia w UTC = partycja Hive `ingest_date=` (lokalnie z nazwy folderu, w Databricks ze ścieżki pliku). Pochodzi z `stations[0].timestamp` z API, nie z zegara Lambdy.']
   ingest_hour bigint [note: 'Godzina zdarzenia (0-23, UTC) = partycja `ingest_hour=`. Na niej test kompletności dnia (assert_raw_nextbike_previous_day_complete): ~60 snapshotów na godzinę.']
 
   Note: '''

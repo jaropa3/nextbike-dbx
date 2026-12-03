@@ -1,5 +1,5 @@
 variable "warehouse_id" {
-  description = "Existing SQL Warehouse ID the loader query and both jobs run on"
+  description = "Existing SQL Warehouse ID the loader query and the daily job run on"
   type        = string
 }
 
@@ -44,7 +44,7 @@ variable "dbt_git_branch" {
   default     = "main"
 }
 
-# One literal struct schema shared by the hourly query and the manual backfill - kept
+# One literal struct schema shared by the loader query and the manual backfill - kept
 # here, not duplicated in jobs.tf, so there is exactly one place to update if the
 # citybik.es response shape ever changes (Single Source of Truth, see CLAUDE.md).
 variable "raw_nextbike_json_schema" {
@@ -54,7 +54,7 @@ variable "raw_nextbike_json_schema" {
 }
 
 variable "alert_emails" {
-  description = "Who gets an email when the dbt job fails. Kept in tfvars, not in code (personal data)."
+  description = "Who gets an email when the daily job fails. Kept in tfvars, not in code (personal data)."
   type        = list(string)
   default     = []
 }

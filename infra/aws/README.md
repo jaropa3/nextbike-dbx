@@ -108,7 +108,7 @@ terraform destroy
   the same state.
 - **A Lambda-side loader** - this stack only lands files in S3 (the cloud
   `data/raw/pending/`). Two consumers read them: `scripts/pull_from_s3.py` (local
-  DuckDB) and the hourly Databricks loader job (`infra/databricks/`).
+  DuckDB) and the daily Databricks job (`infra/databricks/`).
 - **Object lifecycle/expiration on the bucket** - only `AbortIncompleteMultipartUpload`
   is configured. A real retention rule (e.g. transition to Glacier or expire after
   N days) is a TODO once there's an actual downstream consumer deciding what "safe

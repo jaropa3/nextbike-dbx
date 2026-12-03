@@ -35,7 +35,7 @@ resource "databricks_query" "nextbike_loader" {
 }
 
 # Not scheduled - run by hand per missing day (docs/runbook.md). Kept as a saved query so
-# the operator never edits the one the hourly job is wired to.
+# the operator never edits the one the daily job is wired to.
 resource "databricks_query" "nextbike_backfill" {
   display_name = "nextbike_backfill_raw"
   warehouse_id = var.warehouse_id
@@ -62,13 +62,15 @@ resource "databricks_query" "nextbike_backfill" {
   }
 }
 
-resource "databricks_job" "nextbike_hourly_loader" {
-  name = "nextbike_hourly_loader"
+# One job for load -> build -> completeness test: the order is enforced by depends_on, not by two
+# schedules that only happen to line up.
+resource "databricks_job" "nextbike_daily_dbt" {
+  name = "nextbike_daily_dbt"
 
-  # Runs share the target table's state (MERGE) - two concurrent runs on overlapping
-  # time windows could race. Same reason as max_active_runs=1 in Airflow.
+  # Runs share the state of raw_nextbike and the dbt tables (MERGE) - two concurrent runs
+  # could race. Same reason as max_active_runs=1 in Airflow.
   max_concurrent_runs = 1
-  performance_target  = "PERFORMANCE_OPTIMIZED"
+  performance_target  = "STANDARD"
 
   # Dynamic value references are only accepted as a job-parameter default - a
   # sql_task.parameters value pointing at {{job.trigger.time...}} directly fails
@@ -78,49 +80,6 @@ resource "databricks_job" "nextbike_hourly_loader" {
     default = "{{job.trigger.time.iso_datetime}}"
   }
 
-  queue {
-    enabled = true
-  }
-
-  # A silently failing loader means dbt keeps building on stale raw data - alert on it.
-  email_notifications {
-    on_failure = var.alert_emails
-  }
-
-  task {
-    task_key = "nextbike_loader"
-
-    # Safe to retry: the MERGE is insert-only on hash_payload, so a re-run inserts 0 rows
-    # for files that already landed.
-    max_retries               = 1
-    min_retry_interval_millis = 300000
-    retry_on_timeout          = true
-
-    sql_task {
-      warehouse_id = var.warehouse_id
-      query {
-        query_id = databricks_query.nextbike_loader.id
-      }
-      parameters = {
-        trigger_ts = "{{job.parameters.trigger_ts}}"
-      }
-    }
-  }
-
-  trigger {
-    pause_status = "UNPAUSED"
-    periodic {
-      interval = 1
-      unit     = "HOURS"
-    }
-  }
-}
-
-resource "databricks_job" "nextbike_daily_dbt" {
-  name                = "nextbike_daily_dbt"
-  max_concurrent_runs = 1
-  performance_target  = "STANDARD"
-
   # dbt code is checked out from git on every run - the job always runs what is merged
   # on the branch, never a stale copy uploaded to the workspace.
   git_source {
@@ -129,11 +88,14 @@ resource "databricks_job" "nextbike_daily_dbt" {
     branch   = var.dbt_git_branch
   }
 
-  # 01:30:00 Warsaw time - after the hourly loader has landed the last hour of the day.
+  # 01:30 Warsaw = 00:30 UTC in winter, but 23:30 UTC of the previous day in summer. Safe both
+  # ways: the loader reads whole UTC days, so a day cut short at 23:30 is completed next run.
   schedule {
     quartz_cron_expression = "0 30 1 * * ?"
     timezone_id            = "Europe/Warsaw"
-    pause_status           = "UNPAUSED"
+    # Veturilo winter break (Dec-Feb): no new snapshots, so every run would fail and email.
+    # Set back to UNPAUSED when the season starts in March.
+    pause_status = "PAUSED"
   }
 
   queue {
@@ -160,31 +122,44 @@ resource "databricks_job" "nextbike_daily_dbt" {
     environment_key = "dbt-default"
 
     depends_on {
-      task_key = "dbt_freshness_check"
+      task_key = "nextbike_loader"
     }
 
     dbt_task {
       source            = "GIT"
       project_directory = "dbt_project"
-      commands          = ["dbt deps", "dbt build"]
-      catalog           = var.catalog
-      schema            = var.schema
-      warehouse_id      = var.warehouse_id
+
+      # The completeness test runs last and on its own: inside `dbt build` its failure would skip
+      # stg_veturilo and every mart below it. This way the marts are refreshed first, and a thin
+      # day still fails the run and sends the email.
+      commands = [
+        "dbt deps",
+        "dbt build --exclude assert_raw_nextbike_previous_day_complete",
+        "dbt test --select assert_raw_nextbike_previous_day_complete",
+      ]
+      catalog      = var.catalog
+      schema       = var.schema
+      warehouse_id = var.warehouse_id
     }
   }
 
-  # Freshness first (see depends_on above): stale raw data fails the run before marts are built.
   task {
-    task_key        = "dbt_freshness_check"
-    environment_key = "dbt-default"
+    task_key = "nextbike_loader"
 
-    dbt_task {
-      source            = "GIT"
-      project_directory = "dbt_project"
-      commands          = ["dbt deps", "dbt source freshness"]
-      catalog           = var.catalog
-      schema            = var.schema
-      warehouse_id      = var.warehouse_id
+    # Safe to retry: the MERGE is insert-only on hash_payload, so a re-run inserts 0 rows
+    # for files that already landed.
+    max_retries               = 1
+    min_retry_interval_millis = 300000
+    retry_on_timeout          = true
+
+    sql_task {
+      warehouse_id = var.warehouse_id
+      query {
+        query_id = databricks_query.nextbike_loader.id
+      }
+      parameters = {
+        trigger_ts = "{{job.parameters.trigger_ts}}"
+      }
     }
   }
 }
