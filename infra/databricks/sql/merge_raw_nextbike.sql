@@ -13,7 +13,7 @@ USING (
     cast(regexp_extract(_metadata.file_path, 'ingest_date=([0-9-]+)', 1) as date) AS ingest_date,
     cast(regexp_extract(_metadata.file_path, 'ingest_hour=([0-9]+)', 1) as bigint) AS ingest_hour
   FROM read_files(
-    concat('s3://${raw_bucket_name}/ingest_date={',
+    concat('s3://${raw_bucket_name}/network=${network_id}/ingest_date={',
       date_format(cast(:trigger_ts as timestamp), 'yyyy-MM-dd'), ',',
       date_format(cast(:trigger_ts as timestamp) - interval 1 day, 'yyyy-MM-dd'), ',',
       date_format(cast(:trigger_ts as timestamp) - interval 2 days, 'yyyy-MM-dd'), '}/'),

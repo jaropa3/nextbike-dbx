@@ -15,7 +15,7 @@ USING (
     cast(:backfill_date as date) AS ingest_date,
     cast(regexp_extract(_metadata.file_path, 'ingest_hour=([0-9]+)', 1) as bigint) AS ingest_hour
   FROM read_files(
-    concat('s3://${raw_bucket_name}/ingest_date=', :backfill_date, '/'),
+    concat('s3://${raw_bucket_name}/network=${network_id}/ingest_date=', :backfill_date, '/'),
     format => 'text', wholetext => true
   )
 ) AS source

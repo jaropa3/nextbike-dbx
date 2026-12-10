@@ -20,6 +20,14 @@ variable "schema" {
   default     = "nextbike"
 }
 
+# Must match payload.network.id that the Lambda writes into the S3 key (network=<id>/...).
+# Switch back to "veturilo-nextbike-warsaw" when Veturilo's season starts in March.
+variable "network_id" {
+  description = "citybik.es network id - the network=<id>/ prefix the loader reads from S3."
+  type        = string
+  default     = "metrorower"
+}
+
 variable "project_name" {
   description = "Short project slug used to tag AWS resources (same value as infra/aws)."
   type        = string

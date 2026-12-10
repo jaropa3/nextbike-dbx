@@ -3,6 +3,7 @@ locals {
   sql_vars = {
     raw_table       = "${var.catalog}.${var.schema}.raw_nextbike"
     raw_bucket_name = var.raw_bucket_name
+    network_id      = var.network_id
   }
 }
 
@@ -94,9 +95,9 @@ resource "databricks_job" "nextbike_daily_dbt" {
   schedule {
     quartz_cron_expression = "0 30 0 * * ?"
     timezone_id            = "UTC"
-    # Veturilo winter break (Dec-Feb): no new snapshots, so every run would fail and email.
-    # Set back to UNPAUSED when the season starts in March.
-    pause_status = "PAUSED"
+    # Pause whenever the network in var.network_id stops updating (e.g. Veturilo's Dec-Feb
+    # break): no new snapshots means every run fails the completeness test and emails.
+    pause_status = "UNPAUSED"
   }
 
   queue {

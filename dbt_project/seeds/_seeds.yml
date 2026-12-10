@@ -20,8 +20,8 @@ seeds:
       may be NULL. Keep `reason` filled in, and remove a row once the source sends slots again.
     config:
       column_types:
-        station_id: varchar
-        station_name: varchar
+        station_id: string
+        station_name: string
     columns:
       - name: station_id
         tests: [not_null, unique]
