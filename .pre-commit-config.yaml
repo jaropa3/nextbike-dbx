@@ -31,7 +31,6 @@ repos:
       - id: detect-private-key
       - id: check-merge-conflict
       - id: check-yaml
-        exclude: '^dbt_project/'      # dbt YAML may contain Jinja that is not valid plain YAML
       - id: check-toml
       - id: end-of-file-fixer
       - id: trailing-whitespace
