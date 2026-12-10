@@ -45,11 +45,15 @@ ENV DBT_DUCKDB_PATH=/app/data/duckdb/nextbike.duckdb \
 RUN cd dbt_project && dbt deps
 
 # Non-root: dbt writes target/ and logs/ into dbt_project/, the pipeline writes data/ and logs/.
+# dbt_project/target must exist in the image: an empty named volume copies the owner of its
+# mount point, and a path missing from the image would be created as root - dbt (uid 1000)
+# could not write manifest.json into it.
 RUN useradd --create-home --uid 1000 app \
-    && mkdir -p data/duckdb data/raw/pending data/raw/processed logs \
+    && mkdir -p data/duckdb data/raw/pending data/raw/processed logs dbt_project/target \
     && chown -R app:app data logs dbt_project
 USER app
 
-EXPOSE 8501
+# 8501 Streamlit dashboard, 8080 dbt docs serve
+EXPOSE 8501 8080
 
 CMD ["python", "src/main.py", "--help"]

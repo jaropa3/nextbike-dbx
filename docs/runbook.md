@@ -74,6 +74,32 @@ TODO
   a nie rutynowa poprawka. Regresja → popraw join w `fct_hourly.sql`, nie dopisuj stacji do seeda.
 - **Weryfikacja:** `uv run dbt build --select stations_without_slots+` przechodzi bez `ERROR`.
 
+### Docker quick start: dashboard nie wstaje
+- **Objaw:** `docker compose up` kończy się bez dashboardu, `docker compose ps -a` pokazuje `sample-data` albo `pipeline` z `Exited (1)`.
+- **Diagnoza:** `docker compose logs sample-data` → `checksum mismatch` (zmienione archiwum / zły URL),
+  błąd `curl` (brak sieci, GitHub niedostępny) albo błąd load. `docker compose logs pipeline` → test dbt z `ERROR`.
+- **Akcja:** błąd sieci → po prostu `docker compose up` ponownie. Znacznik `data/raw/.sample_day_loaded` powstaje
+  dopiero po udanym load, więc nieudany run zostanie powtórzony, a udany nie pobiera 430 MB drugi raz.
+  Podejrzenie zepsutego stanu wolumenu → `docker compose down -v && docker compose up --build`.
+- **Weryfikacja:** `docker compose ps` → `dashboard` jest `healthy`, http://localhost:8501 odpowiada.
+
+### `not_null_except_fct_hourly_capacity` ERROR dla całych dni (SCD2 młodsze niż dane)
+- **Objaw:** test zwraca ~liczba stacji × 24 na dzień, np. 22632 = 943 × 24.
+- **Diagnoza:** `select min(dbt_valid_from) from dim_station` vs `select min(station_timestamp) from stg_veturilo`.
+  Jeśli snapshot zaczyna się później niż dane → załadowano dane starsze niż początek historii SCD2 (backfill / stary wolumen Dockera).
+- **Akcja (Docker):** `docker compose down -v`, potem **sprawdź** `docker volume ls | grep nextbike` (ma być pusto; jeśli nie: `docker volume rm nextbike_warehouse nextbike_dbt-target`), dopiero wtedy `docker compose up --build`. W logu `sample-data` musi być `download:`, nie `skipping download`.
+  Dowód, czy wolumen faktycznie usunięto: `docker events --since <czas> --filter type=volume` (zdarzenie `destroy`) albo `docker volume inspect nextbike_warehouse --format '{{.CreatedAt}}'`.
+  Lokalnie/produkcja: to decyzja modelowa (przebudowa snapshotu po backfillu), nie poprawka testu ani seeda.
+- **Weryfikacja:** `min(dbt_valid_from)` = `min(station_timestamp)`, `dbt build` bez ERROR.
+
+### Docker: zakładka „Data lineage” pusta / dbt docs 404
+- **Objaw:** dashboard pokazuje „Brak dbt_project/target/manifest.json” albo http://localhost:8080 nie ma grafu.
+- **Diagnoza:** `docker compose logs pipeline | tail` → czy `dbt docs generate` w ogóle się wykonał (nie wykona się, gdy `dbt build` padł);
+  `docker compose run --rm --no-deps dbt-docs ls -l dbt_project/target` → czy są `manifest.json`, `catalog.json`, `index.html`.
+- **Akcja:** `docker compose up pipeline` (idempotentne), potem `docker compose restart dashboard dbt-docs`.
+  Port zajęty przez inny projekt → `DBT_DOCS_PORT=8081 DASHBOARD_PORT=8502 docker compose up`.
+- **Weryfikacja:** `curl -sf -o /dev/null -w '%{http_code}\n' http://localhost:${DBT_DOCS_PORT:-8080}/` zwraca `200`.
+
 ## Re-run / replay
 
 ### Backfill dnia z S3 do `raw_nextbike` (Databricks)

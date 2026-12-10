@@ -1,10 +1,12 @@
-# Local quick start: `docker compose up --build`, then http://localhost:8501
-# Needs only Docker - no uv, no .env, no absolute paths. Re-running is safe (idempotent):
-# init-db is CREATE IF NOT EXISTS, load skips known files (UNIQUE hash_payload), dbt is incremental.
+# Local quick start: `docker compose up --build`, then http://localhost:8501 (dashboard)
+# and http://localhost:8080 (dbt docs: lineage, column docs, tests).
+# Needs only Docker - no uv, no .env, no absolute paths. Flow: sample-data -> pipeline -> dashboard + dbt-docs.
+# Re-running is safe (idempotent): init-db is CREATE IF NOT EXISTS, the sample day is downloaded
+# once per volume (marker file), load skips known files (UNIQUE hash_payload), dbt is incremental.
 #
-# Compose reads a .env next to this file for ${...} below, so the same NEXTBIKE_API_URL
-# as in the uv setup is used when present. DBT_DUCKDB_PATH from .env is ignored on purpose:
-# the image sets its own in-container path.
+# Compose reads a .env next to this file only for the ${...} below (RAW_MIN_SNAPSHOTS_PER_HOUR,
+# DASHBOARD_PORT, DBT_DOCS_PORT). DBT_DUCKDB_PATH from .env is ignored on purpose: the image sets its own
+# in-container path.
 name: nextbike
 
 x-app: &app
@@ -12,44 +14,75 @@ x-app: &app
   image: nextbike-duckdb:local
 
 services:
-  # Opt-in demo data: `docker compose --profile sample up`. One full recorded Metrorower day
-  # (GitHub Release asset, sha256-checked) loaded into raw_nextbike. Owns init-db + load, so the
-  # pipeline stays transform-only and the default `up` never downloads anything.
+  # One-shot: init-db -> download one full recorded Metrorower day (GitHub Release asset,
+  # sha256-checked) -> load into raw_nextbike. Owns init-db + load, so the pipeline stays
+  # transform-only.
+  # The marker is written only after the load commits (commit marker): a failed download or load
+  # leaves no marker, so the next `up` retries; a successful one is never downloaded again
+  # (~430 MB). `docker compose down -v` removes the volume and the marker with it.
   sample-data:
     <<: *app
-    profiles: [sample]
     command:
       - sh
       - -c
       - >-
         python src/main.py init-db &&
+        if [ -f data/raw/.sample_day_loaded ]; then
+        echo "sample day already loaded - skipping download";
+        else
         bash scripts/download_sample_day.sh &&
-        python src/main.py load
+        python src/main.py load &&
+        touch data/raw/.sample_day_loaded;
+        fi
     volumes:
       - warehouse:/app/data
 
-  # One-shot: init-db -> dbt build, then exits.
+  # One-shot: dbt build -> dbt docs generate on what sample-data loaded, then exits.
+  # docs generate runs here, not in dbt-docs: catalog.json needs a DuckDB connection, and this is
+  # the only service that holds the writer lock at that moment.
   pipeline:
     <<: *app
-    environment:
-      NEXTBIKE_API_URL: ${NEXTBIKE_API_URL:-https://api.citybik.es/v2/networks/metrorower}
-      REQUEST_TIMEOUT_SECONDS: ${REQUEST_TIMEOUT_SECONDS:-10}
-    # Waits for sample-data only when the sample profile is active; required: false skips it otherwise.
     depends_on:
       sample-data:
         condition: service_completed_successfully
-        required: false
-    # raw_min_snapshots_per_hour=1 keeps the hourly marts non-empty on thin data. The sample day
-    # has 60 snapshots/hour, so RAW_MIN_SNAPSHOTS_PER_HOUR=50 runs it on the production threshold.
+    # The sample day has ~60 snapshots/hour, so it runs on the production threshold (50, the
+    # dbt_project.yml default). Lower RAW_MIN_SNAPSHOTS_PER_HOUR only for thinner data.
     command:
       - sh
       - -c
       - >-
-        python src/main.py init-db &&
         cd dbt_project &&
-        dbt build --vars '{raw_min_snapshots_per_hour: ${RAW_MIN_SNAPSHOTS_PER_HOUR:-1}}'
+        dbt build --vars '{raw_min_snapshots_per_hour: ${RAW_MIN_SNAPSHOTS_PER_HOUR:-50}}' &&
+        dbt docs generate
     volumes:
       - warehouse:/app/data
+      - dbt-target:/app/dbt_project/target
+
+  # dbt docs site (lineage DAG, column docs, tests) -> http://localhost:8080
+  # Reads only files from dbt-target, never the DuckDB file, so it holds no lock. Mounted
+  # read-write: `dbt docs serve` (checked in dbt-core 1.12.6) copies index.html into target/ at start.
+  dbt-docs:
+    <<: *app
+    depends_on:
+      pipeline:
+        condition: service_completed_successfully
+    command:
+      - sh
+      - -c
+      - >-
+        cd dbt_project &&
+        dbt docs serve --host 0.0.0.0 --port 8080 --no-browser
+    ports:
+      - "127.0.0.1:${DBT_DOCS_PORT:-8080}:8080"
+    volumes:
+      - dbt-target:/app/dbt_project/target
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
 
   dashboard:
     <<: *app
@@ -72,6 +105,8 @@ services:
       - "127.0.0.1:${DASHBOARD_PORT:-8501}:8501"
     volumes:
       - warehouse:/app/data:ro
+      # The "Data lineage" tab reads target/manifest.json written by the pipeline container.
+      - dbt-target:/app/dbt_project/target:ro
     healthcheck:
       # Python, not curl: the check keeps working if curl is ever dropped from the image.
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=3)"]
@@ -85,3 +120,6 @@ volumes:
   # Named volume, not a bind mount of ./data: the container never touches the host DuckDB file
   # (no lock clash with a local dbt run or a VSCode DB extension).
   warehouse:
+  # dbt artefacts (manifest.json, catalog.json, index.html) shared from pipeline to dashboard and
+  # dbt-docs - each container otherwise has its own filesystem, and target/ is not in the image.
+  dbt-target:
