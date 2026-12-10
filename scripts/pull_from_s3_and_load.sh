@@ -10,7 +10,7 @@ set -euo pipefail
 # main.py's own location. Running from src/ would silently look for
 # src/data/raw/pending/ (empty) and create a stray src/data/duckdb/*.duckdb -
 # no error, just nothing loaded.
-PROJECT_ROOT="/home/mycka/projects/nextbike-duckdb"
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 cd "$PROJECT_ROOT"
 

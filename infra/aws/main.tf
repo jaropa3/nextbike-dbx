@@ -72,7 +72,7 @@ resource "aws_lambda_function" "ingest" {
   timeout          = 30
   filename         = var.lambda_zip_path
   source_code_hash = filebase64sha256(var.lambda_zip_path)
-
+  memory_size      = 256
   environment {
     variables = {
       NEXTBIKE_API_URL        = var.nextbike_api_url
@@ -128,9 +128,10 @@ resource "aws_scheduler_schedule" "ingest_every_minute" {
 
   schedule_expression = "rate(1 minute)"
 
-  # Veturilo winter break (Dec-Feb): the API serves a frozen snapshot, so ingest is
-  # paused. Flip back to "ENABLED" before the season reopens on March 1.
-  state = "DISABLED"
+  # Polls the network set in var.nextbike_api_url (Metrorower while Veturilo is on its
+  # Dec-Feb break). Set to "DISABLED" if that network stops updating: a frozen snapshot
+  # only rewrites the same S3 key every minute.
+  state = "ENABLED"
 
   target {
     arn      = aws_lambda_function.ingest.arn

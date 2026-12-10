@@ -13,13 +13,13 @@ with hourly as (
         empty_slots_avg,
         snapshots_in_hour,
         is_working_day,
-        -- UTC-anchored, independent of the session's TimeZone setting (DuckDB's default
-        -- session TimeZone here is Europe/Warsaw, not UTC) - needed so this lines up
+        -- UTC-anchored, independent of the session's TimeZone setting (DuckDB defaults
+        -- to the host's zone, not UTC) - needed so this lines up
         -- correctly against dim_station_history's valid_from/valid_to regardless of
         -- where dbt happens to run (laptop vs CI vs AWS).
         -- `INTERVAL (expr) unit` (dynamic interval) and postfix `AT TIME ZONE` are both
         -- DuckDB-only syntax. Databricks has no equivalent of either - but its session
-        -- is already UTC by default (verified 2026-11-09, see set_session_timezone()),
+        -- is already UTC by default (verified 2026-11-09, see profiles.yml),
         -- so plain interval arithmetic already lands on the right instant there.
         {% if target.type == 'duckdb' %}
         (aggregation_date + interval (aggregation_hour) hour) at time zone 'UTC'
@@ -59,14 +59,17 @@ joined as (
         h.is_working_day,
         s.capacity
     from hourly as h
-    -- Point-in-time join: the fact's hour must fall inside the dimension version's
-    -- validity window. NULL capacity here is an honest "we don't know" for hours
-    -- before dim_station's recorded history begins, not a bug to paper over with
-    -- today's capacity.
+    -- Point-in-time join on the END of the hour: pick the version in effect at the hour's
+    -- last instant. Matching on the hour's start missed the hour in which a version begins
+    -- (valid_from is mid-hour, e.g. 18:12 > 18:00), so a station's first hour and every
+    -- change hour got NULL capacity. End-of-hour (half-open: valid_from < end <= valid_to)
+    -- always matches exactly one version, so the fact grain stays one row per hour.
+    -- Remaining NULLs are honest "we don't know": the source sends no slots, or the
+    -- station was removed before the hour ended (hard_deletes: invalidate).
     left join stations as s
         on h.station_id = s.station_id
-        and h.aggregation_timestamp >= s.valid_from
-        and h.aggregation_timestamp < s.valid_to
+        and s.valid_from < h.aggregation_timestamp + interval 1 hour
+        and s.valid_to >= h.aggregation_timestamp + interval 1 hour
 
 ),
 
@@ -83,7 +86,7 @@ metrics as (
 
 select
     -- `* exclude (...)` to DuckDB-only - Databricks ma ten sam efekt pod `* except (...)`.
-    * {{ 'exclude' if target.type == 'duckdb' else 'except' }} (raw_occupancy_pct, aggregation_timestamp),
+    * {{ 'exclude' if target.type == 'duckdb' else 'except' }} (raw_occupancy_pct),
     case
         when raw_occupancy_pct > 100 then 100
         else raw_occupancy_pct
@@ -91,14 +94,5 @@ select
     -- "capacity" (slots) jest wartością nominalną, nie fizycznym limitem - w nextbike/Veturilo
     -- rower można zostawić obok pełnej stacji. ~40% stacji regularnie przekracza slots
     -- (zweryfikowane 2026-11-06) - to nie jest błąd danych, to realna cecha systemu.
-    bikes_avg > capacity                                        as is_overflowing,
-    -- Presentation-only conversion for a Warsaw-facing dashboard. Postfix `AT TIME ZONE`
-    -- is DuckDB-only syntax - Databricks does the same UTC-instant-to-wall-clock
-    -- conversion through from_utc_timestamp() instead (verified 2026-11-10).
-    {% if target.type == 'duckdb' %}
-    aggregation_timestamp at time zone 'Europe/Warsaw'
-    {% else %}
-    from_utc_timestamp(aggregation_timestamp, 'Europe/Warsaw')
-    {% endif %}
-                                                                  as aggregation_local_time
+    bikes_avg > capacity                                        as is_overflowing
 from metrics

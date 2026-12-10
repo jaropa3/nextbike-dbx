@@ -5,17 +5,24 @@
 # directory. Started from the repo root (`--project-dir dbt_project`), dbt falls back to
 # ~/.dbt/profiles.yml instead.
 #
-# dbt does NOT read ../.env itself - env_var() only sees exported variables, e.g.
-# `set -a; source ../.env; set +a` before `dbt build --target databricks`.
+# dbt-core (checked in 1.12.6) loads the nearest .env above the cwd, so env_var() sees the
+# repo's .env without sourcing it. Variables exported in the shell win over .env.
 # Only the selected target is rendered, so a missing DATABRICKS_* variable never breaks dev/ci.
 dbt_project:
   target: dev
   outputs:
     dev:
       type: duckdb
-      # Relative to the dbt process cwd (dbt_project/) - the same file src/main.py writes to.
-      path: "{{ env_var('DBT_DUCKDB_PATH', '../data/duckdb/nextbike.duckdb') }}"
+      # Same variable src/config.py reads. No default: fail fast instead of silently building
+      # a different file than the one src/main.py loads into.
+      path: "{{ env_var('DBT_DUCKDB_PATH') }}"
       threads: 4
+      # DuckDB defaults to the host's zone, which shifts every cast(timestamptz as date) and
+      # extract(hour ...). Must be set here: dbt-duckdb applies `settings` to each thread's cursor,
+      # while `SET TimeZone` in an on-run-start hook only reaches the hook's own cursor.
+      # Databricks SQL warehouse sessions are UTC by default.
+      settings:
+        TimeZone: UTC
 
     databricks:
       type: databricks
@@ -29,9 +36,13 @@ dbt_project:
       token: "{{ env_var('DATABRICKS_TOKEN') }}"
       threads: 8
 
-    # GitHub Actions only (`--target ci`): no warehouse, no secrets. In-memory DuckDB is enough
-    # for `dbt parse` / `dbt compile`, which validate Jinja/SQL and the ref() graph, not data.
+    # GitHub Actions only (`--target ci`): no warehouse, no secrets.
+    # scripts/dbt_build_fixtures.sh points DBT_DUCKDB_PATH at a throwaway file, because the loader
+    # and dbt are separate processes and cannot share `:memory:`. The in-memory default is enough
+    # for `dbt parse`. Databricks-only branches are never rendered here, so they stay untested.
     ci:
       type: duckdb
-      path: ":memory:"
+      path: "{{ env_var('DBT_DUCKDB_PATH', ':memory:') }}"
       threads: 1
+      settings:
+        TimeZone: UTC

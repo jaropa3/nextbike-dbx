@@ -13,7 +13,7 @@
 //
 // Konwencje:
 //   station_id          klucz biznesowy (ang. business key) z citybik.es — NIE klucz zastępczy
-//   aggregation_date    data w UTC (sesja dbt ma TimeZone='UTC'); czas lokalny tylko do prezentacji
+//   aggregation_date    data w UTC (sesja dbt ma TimeZone='UTC'); dashboard też pokazuje UTC
 //   valid_from/valid_to przedział PÓŁOTWARTY [from, to), TIMESTAMPTZ, bieżąca wersja = 9999-12-31
 //   *_avg / *_pct       miary nieaddytywne po czasie — uśredniać, nie sumować
 
@@ -68,7 +68,7 @@ Project nextbike_mart {
   * **Danych osobowych** — `bike_uid` to identyfikator roweru, nie użytkownika; API nie podaje,
     kto jedzie.
   * **Wymiaru roweru** — `bike_uid` nie ma atrybutów poza sobą (wymiar zdegenerowany).
-  * **Czasu lokalnego w kluczach** — Warszawa pojawia się tylko w `aggregation_local_time`.
+  * **Czasu lokalnego** — wszystkie daty i godziny są w UTC, także w dashboardzie.
   '''
 }
 
@@ -211,7 +211,7 @@ Table main.fct_hourly {
   capacity uinteger [note: 'slots_at_station z wersji stacji obowiązującej W TEJ GODZINIE (point-in-time). NULL = nie wiadomo, nie dzisiejsza pojemność.']
   occupancy_pct double [note: 'bikes_avg / capacity, obcięte do 100. Nieaddytywna.']
   is_overflowing boolean [note: 'bikes_avg > capacity — slots to wartość nominalna, rowery bywają dostawiane ponad limit.']
-  aggregation_local_time timestamp [note: 'Czas lokalny Europe/Warsaw TYLKO do prezentacji (bez strefy). Nie używać do joinów ani agregacji.']
+  aggregation_timestamp timestamptz [note: 'Początek godziny w UTC (aggregation_date + aggregation_hour). Oś czasu do wykresów.']
 
   indexes {
     (station_id, aggregation_date, aggregation_hour) [pk, note: 'Ziarno z komentarza w modelu. Model NIE MA wpisu w models.yml — ani testu ziarna, ani not_null.']

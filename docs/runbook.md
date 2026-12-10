@@ -37,7 +37,8 @@ TODO
   - Linii nie ma → Lambda się nie wykonuje albo pada:
     `aws scheduler get-schedule --name nextbike-duckdb-ingest-every-minute --query State`.
 - **Akcja:** źródło zamrożone poza sezonem → zgłoszenie do citybik.es (`pybikes`), po naszej stronie nie ma
-  nic do restartu. Sezon zimowy → `off_season = true` w `infra/aws/terraform.tfvars` i `terraform apply`.
+  nic do restartu. Sezon zimowy → `state = "DISABLED"` harmonogramu w `infra/aws/main.tf` i `terraform apply`
+  (alarm pozostanie w stanie ALARM, bo brak przebiegów też go wyzwala).
 - **Weryfikacja:** `aws cloudwatch describe-alarms --alarm-names nextbike-duckdb-ingest-source-stale --query 'MetricAlarms[0].StateValue'` zwraca `OK`.
 - **Test alarmu (raz, po wdrożeniu):** `aws cloudwatch set-alarm-state --alarm-name nextbike-duckdb-ingest-source-stale --state-value ALARM --state-reason test`. Mail powinien przyjść w ciągu minuty.
 
@@ -57,6 +58,21 @@ TODO
 - **Akcja:** pliki są w S3, a nie w tabeli → uruchom job ponownie. Plików nie ma w S3 → Lambda nie zapisała, danych nie da się odzyskać.
 - **Weryfikacja:** każda godzina ma ok. 60 wierszy:
   `cd dbt_project && uv run dbt show --target databricks --inline "select ingest_date, ingest_hour, count(*) n from {{ source('raw','raw_nextbike') }} where ingest_date = cast({{ dbt.dateadd('day', -1, 'current_date') }} as date) group by 1,2 order by 2" --limit 24`
+
+### dbt: test `not_null_except_*` (sloty / `capacity`) zwraca wiersze
+- **Objaw:** build pada (`error`, nie `warn`) na `slots_at_station`, `empty_slots_avg` albo `fct_hourly.capacity`.
+  NULL jest dozwolony tylko dla stacji z `dbt_project/seeds/stations_without_slots.csv`. Teraz pojawił się dla innej stacji.
+- **Diagnoza:** pobierz `station_id` z wyniku testu (`compiled code at ...` w logu, uruchom ten SQL). Potem rozdziel przyczyny:
+  `uv run dbt show --inline "select station_name, slots_at_station, valid_from, valid_to from {{ ref('dim_station_history') }} where station_id = '<id>' order by valid_from"`
+  - `slots_at_station` jest NULL już w wymiarze → źródło przestało wysyłać `extra.slots` dla tej stacji
+    (porównaj z GBFS `station_information.json`: brak `capacity`).
+  - `valid_to` w środku godziny, brak nowszej wersji → stacja usunięta przez operatora (`hard_deletes: invalidate`),
+    ostatnia godzina w `fct_hourly` nie ma wersji na koniec godziny.
+  - Wymiar ma wartość, a `fct_hourly.capacity` jest NULL dla wielu stacji naraz → join point-in-time przestał trafiać (regresja w kodzie).
+- **Akcja:** źródło bez slotów, a stacja realnie działa (np. bez stojaków) → dopisz wiersz do seeda z wypełnionym `reason` i `added_on`,
+  potem `uv run dbt build --select stations_without_slots+`. Stacja usunięta → to decyzja modelowa (dopisać do seeda albo wyciąć godzinę usunięcia z faktu),
+  a nie rutynowa poprawka. Regresja → popraw join w `fct_hourly.sql`, nie dopisuj stacji do seeda.
+- **Weryfikacja:** `uv run dbt build --select stations_without_slots+` przechodzi bez `ERROR`.
 
 ## Re-run / replay
 
@@ -84,6 +100,10 @@ TODO
 TODO (projekt jednoosobowy - n/a)
 
 ## Czego NIE robić
+
+### Nie wyciszaj testu `not_null_except` przez `severity: warn` ani przez dopisanie stacji do seeda „na próbę”
+- Seed to lista **znanych, uzasadnionych** wyjątków. Każdy wiersz bez `reason` albo dopisany tylko po to, żeby build przeszedł, ukrywa kolejną awarię.
+  Gdy stacja z seeda znów wysyła sloty, usuń jej wiersz.
 
 ### Nie odpalaj ponownie `scripts/export_raw_to_databricks.py`
 - **Dlaczego:** robi `CREATE OR REPLACE TABLE` z lokalnego DuckDB. Skasowałby wszystko, co wstawił

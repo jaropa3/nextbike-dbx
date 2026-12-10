@@ -48,8 +48,8 @@ def run_ingest() -> None:
 
 def run_load() -> None:
     settings = LoadSettings()
-    settings.duckdb_path.parent.mkdir(parents=True, exist_ok=True)
-    with duckdb.connect(str(settings.duckdb_path)) as con:
+    settings.dbt_duckdb_path.parent.mkdir(parents=True, exist_ok=True)
+    with duckdb.connect(str(settings.dbt_duckdb_path)) as con:
         load_pending_files(
             con, settings.pending_raw_data_dir, settings.processed_raw_data_dir
         )
@@ -57,7 +57,7 @@ def run_load() -> None:
 
 def run_init_db() -> None:
     settings = WarehouseSettings()
-    init_db(settings.duckdb_path, settings.schema_path)
+    init_db(settings.dbt_duckdb_path, settings.schema_path)
 
 
 # One dispatch table, one place that knows every subcommand name - adding a new stage

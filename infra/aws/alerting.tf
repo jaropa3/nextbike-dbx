@@ -48,9 +48,6 @@ resource "aws_cloudwatch_metric_alarm" "source_stale" {
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "breaching"
 
-  # Off-season (Dec-Feb) the frozen API is expected: the alarm still evaluates and shows
-  # ALARM in the console, it just stops emailing. One variable flip, nothing destroyed.
-  actions_enabled = !var.off_season
-  alarm_actions   = [aws_sns_topic.alerts.arn]
-  ok_actions      = [aws_sns_topic.alerts.arn]
+  alarm_actions = [aws_sns_topic.alerts.arn]
+  ok_actions    = [aws_sns_topic.alerts.arn]
 }

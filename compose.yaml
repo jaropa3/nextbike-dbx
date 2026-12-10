@@ -1,0 +1,87 @@
+# Local quick start: `docker compose up --build`, then http://localhost:8501
+# Needs only Docker - no uv, no .env, no absolute paths. Re-running is safe (idempotent):
+# init-db is CREATE IF NOT EXISTS, load skips known files (UNIQUE hash_payload), dbt is incremental.
+#
+# Compose reads a .env next to this file for ${...} below, so the same NEXTBIKE_API_URL
+# as in the uv setup is used when present. DBT_DUCKDB_PATH from .env is ignored on purpose:
+# the image sets its own in-container path.
+name: nextbike
+
+x-app: &app
+  build: .
+  image: nextbike-duckdb:local
+
+services:
+  # Opt-in demo data: `docker compose --profile sample up`. One full recorded Metrorower day
+  # (GitHub Release asset, sha256-checked) loaded into raw_nextbike. Owns init-db + load, so the
+  # pipeline stays transform-only and the default `up` never downloads anything.
+  sample-data:
+    <<: *app
+    profiles: [sample]
+    command:
+      - sh
+      - -c
+      - >-
+        python src/main.py init-db &&
+        bash scripts/download_sample_day.sh &&
+        python src/main.py load
+    volumes:
+      - warehouse:/app/data
+
+  # One-shot: init-db -> dbt build, then exits.
+  pipeline:
+    <<: *app
+    environment:
+      NEXTBIKE_API_URL: ${NEXTBIKE_API_URL:-https://api.citybik.es/v2/networks/metrorower}
+      REQUEST_TIMEOUT_SECONDS: ${REQUEST_TIMEOUT_SECONDS:-10}
+    # Waits for sample-data only when the sample profile is active; required: false skips it otherwise.
+    depends_on:
+      sample-data:
+        condition: service_completed_successfully
+        required: false
+    # raw_min_snapshots_per_hour=1 keeps the hourly marts non-empty on thin data. The sample day
+    # has 60 snapshots/hour, so RAW_MIN_SNAPSHOTS_PER_HOUR=50 runs it on the production threshold.
+    command:
+      - sh
+      - -c
+      - >-
+        python src/main.py init-db &&
+        cd dbt_project &&
+        dbt build --vars '{raw_min_snapshots_per_hour: ${RAW_MIN_SNAPSHOTS_PER_HOUR:-1}}'
+    volumes:
+      - warehouse:/app/data
+
+  dashboard:
+    <<: *app
+    # DuckDB allows one writer: the dashboard starts only after the pipeline has released the
+    # file, and does not start at all if the pipeline failed.
+    depends_on:
+      pipeline:
+        condition: service_completed_successfully
+    command:
+      - streamlit
+      - run
+      - streamlit-app/app.py
+      - --server.address=0.0.0.0
+      - --server.port=8501
+      - --server.headless=true
+      - --browser.gatherUsageStats=false
+    ports:
+      # 127.0.0.1: reachable from this machine only, not from the whole network.
+      # DASHBOARD_PORT changes only the host side, e.g. when another project already holds 8501.
+      - "127.0.0.1:${DASHBOARD_PORT:-8501}:8501"
+    volumes:
+      - warehouse:/app/data:ro
+    healthcheck:
+      # Python, not curl: the check keeps working if curl is ever dropped from the image.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+
+volumes:
+  # Named volume, not a bind mount of ./data: the container never touches the host DuckDB file
+  # (no lock clash with a local dbt run or a VSCode DB extension).
+  warehouse:

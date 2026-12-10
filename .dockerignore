@@ -1,0 +1,28 @@
+# Secrets never go into an image layer - runtime config comes from compose.yaml.
+.env
+**/terraform.tfvars
+**/*.tfstate*
+
+# Local data and build artefacts: data/ alone is gigabytes and is regenerated in the container.
+data/
+logs/
+.venv/
+**/__pycache__/
+.pytest_cache/
+.ruff_cache/
+dbt_project/target/
+dbt_project/logs/
+dbt_project/dbt_packages/
+dbt_project/.user.yml
+
+# Not needed at runtime
+.git/
+.github/
+.vscode/
+.idea/
+.claude/
+.databricks/
+CLAUDE.md
+docs/
+infra/
+tests/

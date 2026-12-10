@@ -107,9 +107,8 @@ def run() -> None:
     # Validated before any work starts: a missing DATABRICKS_* key fails here, not after the
     # Parquet export has already run.
     settings = DatabricksExportSettings()
-    # Same DuckDB file the pipeline loads into (DUCKDB_PATH in .env). PROJECT_ROOT / keeps a
-    # relative .env value independent of the cwd; an absolute value replaces PROJECT_ROOT.
-    duckdb_path = PROJECT_ROOT / WarehouseSettings().duckdb_path
+    # Same DuckDB file the pipeline loads into (DBT_DUCKDB_PATH in .env).
+    duckdb_path = WarehouseSettings().dbt_duckdb_path
     # Unwrapped only here, at the edge where the SDK/connector needs the raw string.
     token = settings.databricks_token.get_secret_value()
 

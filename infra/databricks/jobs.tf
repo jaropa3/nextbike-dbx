@@ -88,11 +88,12 @@ resource "databricks_job" "nextbike_daily_dbt" {
     branch   = var.dbt_git_branch
   }
 
-  # 01:30 Warsaw = 00:30 UTC in winter, but 23:30 UTC of the previous day in summer. Safe both
-  # ways: the loader reads whole UTC days, so a day cut short at 23:30 is completed next run.
+  # UTC like the data: runs 30 min after the UTC day closes, all year round. In Europe/Warsaw the
+  # same clock time would drift to 23:30 UTC in summer and cut the day short.
+  # Local time: 01:30 in winter, 02:30 in summer.
   schedule {
-    quartz_cron_expression = "0 30 1 * * ?"
-    timezone_id            = "Europe/Warsaw"
+    quartz_cron_expression = "0 30 0 * * ?"
+    timezone_id            = "UTC"
     # Veturilo winter break (Dec-Feb): no new snapshots, so every run would fail and email.
     # Set back to UNPAUSED when the season starts in March.
     pause_status = "PAUSED"
@@ -109,7 +110,9 @@ resource "databricks_job" "nextbike_daily_dbt" {
   environment {
     environment_key = "dbt-default"
     spec {
-      dependencies        = ["dbt-databricks==1.10.9"]
+      # Same versions as uv.lock - bump both together. dbt-core is pinned explicitly because
+      # dbt-databricks only sets a range, so the job would silently pick up every new release.
+      dependencies        = ["dbt-core==1.12.6", "dbt-databricks==1.10.9"]
       environment_version = "6"
     }
   }

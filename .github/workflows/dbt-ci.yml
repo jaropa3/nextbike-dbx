@@ -1,11 +1,16 @@
 name: dbt-ci
 
-# Code check only (Jinja/SQL, ref() graph) - no warehouse, no secrets. Data is tested by
-# `dbt build` in the Databricks nightly job, not here.
+# Code check: loads a small recorded dataset into a throwaway DuckDB file and runs `dbt build`
+# on it - no warehouse, no secrets. Databricks-only SQL branches are not covered, and real data
+# is tested by `dbt build` in the Databricks nightly job, not here.
 on:
   pull_request:
     paths:
       - "dbt_project/**"
+      - "src/**"
+      - "schema.sql"
+      - "tests/fixtures/**"
+      - "scripts/dbt_build_fixtures.sh"
       - "pyproject.toml"
       - "uv.lock"
       - ".github/workflows/dbt-ci.yml"
@@ -14,6 +19,10 @@ on:
     branches: [main]
     paths:
       - "dbt_project/**"
+      - "src/**"
+      - "schema.sql"
+      - "tests/fixtures/**"
+      - "scripts/dbt_build_fixtures.sh"
       - "pyproject.toml"
       - "uv.lock"
       - ".github/workflows/dbt-ci.yml"
@@ -29,7 +38,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  dbt-compile:
+  dbt-build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -37,7 +46,7 @@ jobs:
         working-directory: dbt_project
     env:
       # Same dbt_project/profiles.yml as local runs (found in the working-directory), its
-      # `ci` target: in-memory DuckDB, no secrets. DBT_TARGET = --target for every dbt step.
+      # `ci` target: local DuckDB, no secrets. DBT_TARGET = --target for every dbt step.
       DBT_TARGET: ci
     steps:
       # Actions pinned to a commit SHA, not a movable tag (supply-chain safety).
@@ -49,4 +58,4 @@ jobs:
       - run: uv sync --frozen
       - run: uv run dbt deps
       - run: uv run dbt parse
-      - run: uv run dbt compile
+      - run: bash ../scripts/dbt_build_fixtures.sh

@@ -4,9 +4,9 @@
 -- intermediate (int_hourly, int_station_current też są table).
 --
 -- CEL MODELU:
--- 1. Pre-kalkulacja macierzy odległości geodezyjnych między wszystkimi stacjami.
--- 2. Uzasadnienie: liczymy ST_Distance_Spheroid raz dla ~N*N par stacji, zamiast
---    wywoływać ją dla każdego z milionów przejazdów w fct_bike_trips.
+-- 1. Pre-kalkulacja macierzy odległości (Haversine) między wszystkimi stacjami.
+-- 2. Uzasadnienie: liczymy dystans raz dla ~N*N par stacji, zamiast
+--    powtarzać wzór dla każdego z milionów przejazdów w fct_bike_trips.
 --
 -- PRZENIESIONE z models/marts/dim_station_distances.sql (2026-11-08): to jest
 -- krok pomocniczy dla fct_bike_trips, nie samodzielny mart konsumowany przez BI -
@@ -21,8 +21,6 @@
 --   dim_station to snapshot SCD2 zdefiniowany w snapshots/dim_station.yml.
 -- - kolumny id/station_uid -> station_id - dim_station nie ma surogatu "id" ani
 --   kolumny "station_uid"; jedyny biznesowy klucz to station_id (string z citybik.es).
--- - rozszerzenie "spatial" (ST_Distance_Spheroid/ST_Point) nie jest domyślnie
---   wczytane w DuckDB - dodane INSTALL/LOAD do dbt_project.yml on-run-start.
 -- - dim_station to SCD2 (wiele wersji per station_id w czasie) - CTE poniżej bierze
 --   tylko aktualną wersję (makro scd2_is_current: dbt_valid_to = sentinel 9999-12-31,
 --   nie `is null`); bez tego filtra CROSS JOIN pomnożyłby pary przez każdą
@@ -59,29 +57,13 @@ select
     s2.latitude as end_latitude,
     s2.longitude as end_longitude,
 
-    -- Ta sama stacja -> 0.0 km bez wołania ST_Distance_Spheroid (i bez ryzyka,
-    -- że zwróci coś niezerowego dla identycznych współrzędnych przez błąd zmiennoprzecinkowy).
-    --
-    -- ST_Distance_Spheroid/ST_Point to funkcje rozszerzenia spatial DuckDB - Databricks
-    -- nie ma w czystym SQL żadnego odpowiednika (pełne wsparcie geoprzestrzenne wymaga
-    -- doinstalowania biblioteki typu Mosaic/Sedona na klastrze). Zamiast podmieniać nazwę
-    -- funkcji 1:1, Databricks liczy ten sam dystans wzorem Haversine'a - czystą
-    -- trygonometrią (sin/cos/asin/radians), bez żadnego rozszerzenia, więc działa
-    -- identycznie na każdym silniku SQL. Koszt: Haversine liczy po idealnej kuli, nie
-    -- elipsoidzie jak ST_Distance_Spheroid - różnica rzędu ułamków metra na dystansach
-    -- miejskich (zweryfikowane na warehouse 2026-11-10: Centralna-Lotnisko ~7.6km,
-    -- zgadza się z realnym dystansem), bez praktycznego znaczenia tutaj.
+    -- Haversine on every engine: plain trigonometry, so DuckDB and Databricks return the same
+    -- distances. It assumes a sphere; the WGS84 ellipsoid differs by < 0.4% at city scale,
+    -- irrelevant for the 45 km/h filter in fct_bike_trips.
+    -- Do not bring back DuckDB's ST_Distance_Spheroid without care: it expects
+    -- ST_Point(latitude, longitude), and the swapped order was wrong by up to 63% here.
     case
         when s1.station_id = s2.station_id then 0.0
-        {% if target.type == 'duckdb' %}
-        else round(
-            st_distance_spheroid(
-                st_point(s1.longitude, s1.latitude),
-                st_point(s2.longitude, s2.latitude)
-            ) / 1000.0,
-            3
-        )
-        {% else %}
         else round(
             2 * 6371 * asin(sqrt(
                 power(sin(radians(s2.latitude - s1.latitude) / 2), 2) +
@@ -90,7 +72,6 @@ select
             )),
             3
         )
-        {% endif %}
     end as distance_km
 
 from current_stations as s1

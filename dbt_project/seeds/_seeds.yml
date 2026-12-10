@@ -12,3 +12,18 @@ seeds:
         tests: [not_null, unique]
       - name: name
         tests: [not_null]
+
+  - name: stations_without_slots
+    description: >
+      Stations whose NULL slots_at_station is a known property of the source, not a bug.
+      Read by the not_null_except test on slots_at_station: only the stations listed here
+      may be NULL. Keep `reason` filled in, and remove a row once the source sends slots again.
+    config:
+      column_types:
+        station_id: varchar
+        station_name: varchar
+    columns:
+      - name: station_id
+        tests: [not_null, unique]
+      - name: reason
+        tests: [not_null]

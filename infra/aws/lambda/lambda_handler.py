@@ -59,6 +59,7 @@ class Station(BaseModel):
 
 class Network(BaseModel):
     model_config = ConfigDict(extra="allow")
+    id: str
     stations: list[Station]
 
 
@@ -93,7 +94,13 @@ def handler(event, context):
         raise EmptyNetworkResponseError("API returned zero stations for this network")
 
     ts = _parse_station_timestamp(stations[0]["timestamp"])
-    key = f"ingest_date={ts:%Y-%m-%d}/ingest_hour={ts:%H}/{ts:%Y%m%dT%H%M%SZ}.json"
+    # Networks share one bucket: without this prefix their snapshots would land in the
+    # same partitions and be loaded downstream as a single network.
+    network_id = payload["network"]["id"]
+    key = (
+        f"network={network_id}/ingest_date={ts:%Y-%m-%d}/"
+        f"ingest_hour={ts:%H}/{ts:%Y%m%dT%H%M%SZ}.json"
+    )
 
     s3.put_object(
         Bucket=settings.raw_bucket_name,

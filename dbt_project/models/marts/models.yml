@@ -68,7 +68,12 @@ models:
       - name: slots_at_station
         description: "Number of docking slots at the station, as of this version."
         tests:
-          - not_null
+          # NULL allowed only for stations listed in seeds/stations_without_slots.csv
+          # (e.g. Metrorower 27448 has no racks); any other NULL fails the build.
+          - not_null_except:
+              arguments:
+                exceptions: ref('stations_without_slots')
+                exception_key: station_id
           - dbt_utils.accepted_range:
               arguments:
                 min_value: 0
@@ -83,6 +88,97 @@ models:
       - name: is_current
         description: "True for the single currently-active version per station_id."
         tests: [not_null]
+
+  - name: fct_hourly
+    description: >
+      Station occupancy hour by hour: average bikes and free slots, with the station
+      capacity that was valid in that hour (point-in-time join to dim_station_history).
+      Hours with too few snapshots are absent (see int_hourly). All dates and hours are
+      UTC. Grain: (station_id, aggregation_date, aggregation_hour).
+
+    tests:
+      # Also guards the point-in-time join: overlapping SCD2 versions would duplicate rows.
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - station_id
+              - aggregation_date
+              - aggregation_hour
+      # Fails if aggregation_timestamp ever drifts to local time again.
+      - dbt_utils.expression_is_true:
+          name: fct_hourly_aggregation_timestamp_is_utc
+          arguments:
+            expression: "cast(aggregation_timestamp as date) = aggregation_date and extract(hour from aggregation_timestamp) = aggregation_hour"
+
+    columns:
+      - name: station_id
+        description: "Business key of the station, as assigned by citybik.es."
+        tests: [not_null]
+      - name: station_name
+        description: "Station display name as reported in that hour."
+        tests: [not_null]
+      - name: aggregation_date
+        description: "Calendar date of the hourly bucket (UTC)."
+        tests: [not_null]
+      - name: aggregation_hour
+        description: "Hour (0-23, UTC) of the hourly bucket."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+                max_value: 23
+      - name: aggregation_timestamp
+        description: "Start of the hourly bucket (UTC) - aggregation_date + aggregation_hour as one time axis."
+        tests: [not_null]
+      - name: bikes_avg
+        description: "Average available bikes across the hour's snapshots. Can exceed capacity (see is_overflowing)."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: empty_slots_avg
+        description: "Average free slots across the hour's snapshots."
+        tests:
+          # NULL allowed only for stations listed in seeds/stations_without_slots.csv
+          # (e.g. Metrorower 27448 has no racks); any other NULL fails the build.
+          - not_null_except:
+              arguments:
+                exceptions: ref('stations_without_slots')
+                exception_key: station_id
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: snapshots_in_hour
+        description: "Number of snapshots behind the averages."
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: "{{ var('raw_min_snapshots_per_hour') }}"
+      - name: is_working_day
+        description: "True for working days (not weekend, not a Polish public holiday). NULL would mean int_calendar does not cover the date."
+        tests: [not_null]
+      - name: capacity
+        description: "Nominal number of slots in effect at the end of that hour (point-in-time join to dim_station_history). NULL = source sends no slots, or the station was removed before the hour ended."
+        tests:
+          # NULL allowed only for stations listed in seeds/stations_without_slots.csv
+          # (source sends no slots); any other NULL fails the build - e.g. a wave of them
+          # means the point-in-time join to dim_station_history stopped matching.
+          - not_null_except:
+              arguments:
+                exceptions: ref('stations_without_slots')
+                exception_key: station_id
+      - name: occupancy_pct
+        description: "bikes_avg / capacity in percent, capped at 100. NULL when capacity is NULL or 0."
+        tests:
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+                max_value: 100
+      - name: is_overflowing
+        description: "True when bikes_avg exceeds the nominal capacity - bikes can be left next to a full station. NULL when capacity is NULL."
 
   - name: fct_station_daily
     description: >
@@ -135,7 +231,12 @@ models:
       - name: empty_slots_avg
         description: "Average of int_hourly's hourly empty_slots_avg across the day."
         tests:
-          - not_null
+          # NULL allowed only for stations listed in seeds/stations_without_slots.csv
+          # (e.g. Metrorower 27448 has no racks); any other NULL fails the build.
+          - not_null_except:
+              arguments:
+                exceptions: ref('stations_without_slots')
+                exception_key: station_id
           - dbt_utils.accepted_range:
               arguments:
                 min_value: 0

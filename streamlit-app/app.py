@@ -32,7 +32,7 @@ st.set_page_config(page_title="Nextbike / Veturilo", layout="wide")
 # the dashboard must never be the thing holding a write lock on it.
 @st.cache_resource
 def get_db_connection() -> duckdb.DuckDBPyConnection:
-    db_path = WarehouseSettings().duckdb_path
+    db_path = WarehouseSettings().dbt_duckdb_path
     if not db_path.exists():
         # Fail fast with a message pointing at the actual missing precondition,
         # instead of a bare FileNotFoundError traceback mid-render.
@@ -40,7 +40,9 @@ def get_db_connection() -> duckdb.DuckDBPyConnection:
             f"Nie znaleziono {db_path} - odpal najpierw `cd dbt_project && uv run dbt run`."
         )
         st.stop()
-    return duckdb.connect(str(db_path), read_only=True)
+    # DuckDB defaults to the host's time zone and renders every TIMESTAMPTZ in it - pin UTC, the
+    # zone the marts use, so the dashboard looks the same on a laptop and on a server.
+    return duckdb.connect(str(db_path), read_only=True, config={"TimeZone": "UTC"})
 
 
 @st.cache_data
@@ -68,10 +70,10 @@ def load_station_occupancy(station_id: str) -> pd.DataFrame:
     con = get_db_connection()
     return con.execute(
         """
-        SELECT aggregation_local_time, bikes_avg, capacity, occupancy_pct
+        SELECT aggregation_timestamp, bikes_avg, capacity, occupancy_pct
         FROM fct_hourly
         WHERE station_id = ?
-        ORDER BY aggregation_local_time
+        ORDER BY aggregation_timestamp
         """,
         [station_id],
     ).df()
@@ -505,11 +507,6 @@ st_folium(
 )
 
 with tab_overview:
-    st.markdown(
-        "Dostępność rowerów miejskich **Veturilo (Nextbike Warszawa)** z API citybik.es: "
-        "AWS Lambda co minutę → S3 → DuckDB `raw_nextbike` → dbt "
-        "(staging / intermediate / marts + SCD2) → ten dashboard."
-    )
     raw_stats = load_raw_stats()
     table_inventory = load_table_inventory()
     last_loaded_at = raw_stats["last_loaded_at"].to_pydatetime()
@@ -520,7 +517,7 @@ with tab_overview:
     col_size, col_load, col_snapshot, col_objects = st.columns(4)
     col_size.metric("Rozmiar bazy", load_database_size())
     col_load.metric(
-        "Ostatni load",
+        "Ostatni load (UTC)",
         f"{last_loaded_at:%Y-%m-%d %H:%M}",
         format_age(last_loaded_at),
         delta_color="off",
@@ -632,7 +629,7 @@ with tab_hourly:
     occupancy_fig = go.Figure()
     occupancy_fig.add_trace(
         go.Scatter(
-            x=occupancy["aggregation_local_time"],
+            x=occupancy["aggregation_timestamp"],
             y=occupancy["bikes_avg"],
             name="Rowery dostępne",
             mode="lines",
@@ -640,7 +637,7 @@ with tab_hourly:
     )
     occupancy_fig.add_trace(
         go.Scatter(
-            x=occupancy["aggregation_local_time"],
+            x=occupancy["aggregation_timestamp"],
             y=occupancy["occupancy_pct"],
             name="Obsadzenie (%)",
             mode="lines",
@@ -648,7 +645,7 @@ with tab_hourly:
         )
     )
     occupancy_fig.update_layout(
-        title=f"Obsadzenie stacji: {selected_name}",
+        title=f"Obsadzenie stacji: {selected_name} (godziny UTC)",
         height=400,
         margin={"l": 0, "r": 0, "t": 40, "b": 0},
         yaxis={"title": "Rowery"},
@@ -675,7 +672,7 @@ with tab_flow:
         )
     )
     flow_fig.update_layout(
-        title=f"Ruch godzinowy: {selected_name}",
+        title=f"Ruch godzinowy: {selected_name} (godziny UTC)",
         height=400,
         margin={"l": 0, "r": 0, "t": 40, "b": 0},
     )
@@ -924,6 +921,6 @@ with tab_history:
             "nie miał do wychwycenia. Patrz dim_station.yml / docs/runbook.md."
         )
 
-    st.subheader(f"Wersje SCD2 dla: {selected_name}")
+    st.subheader(f"Wersje SCD2 dla: {selected_name} (czas UTC)")
     history = load_station_history(selected_uid)
     st.dataframe(history, hide_index=True, width="stretch")

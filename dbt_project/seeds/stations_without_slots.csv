@@ -1,0 +1,2 @@
+station_id,station_name,reason,added_on
+5666bcfc20da4f2edfc600a02b96349f,27448,"Metrorower: operator reports bike_racks=0 and GBFS has no capacity, so citybik.es sends extra.slots=null",2026-12-07

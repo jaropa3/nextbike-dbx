@@ -9,8 +9,9 @@ tests and from code that only needs PROJECT_ROOT.
 """
 
 from pathlib import Path
+from typing import Annotated
 
-from pydantic import SecretStr
+from pydantic import AfterValidator, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # src/config.py -> parents[1] is the project root.
@@ -24,6 +25,17 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 _ENV_FILE_CONFIG = SettingsConfigDict(
     env_file=PROJECT_ROOT / ".env", env_file_encoding="utf-8", extra="ignore"
 )
+
+
+def _require_absolute(path: Path) -> Path:
+    if not path.is_absolute():
+        raise ValueError(f"must be an absolute path, got '{path}'")
+    return path
+
+
+# dbt reads the same variable (dbt_project/profiles.yml) but runs from dbt_project/, so a
+# relative value would silently point Python and dbt at two different DuckDB files.
+AbsolutePath = Annotated[Path, AfterValidator(_require_absolute)]
 
 
 class IngestSettings(BaseSettings):
@@ -43,7 +55,7 @@ class LoadSettings(BaseSettings):
 
     pending_raw_data_dir: Path
     processed_raw_data_dir: Path
-    duckdb_path: Path
+    dbt_duckdb_path: AbsolutePath
 
 
 class WarehouseSettings(BaseSettings):
@@ -51,7 +63,7 @@ class WarehouseSettings(BaseSettings):
 
     model_config = _ENV_FILE_CONFIG
 
-    duckdb_path: Path
+    dbt_duckdb_path: AbsolutePath
     schema_path: Path
 
 

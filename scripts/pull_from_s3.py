@@ -67,7 +67,9 @@ def pull(bucket: str) -> None:
         return
 
     for key in keys:
-        dest = PENDING_DIR / key
+        # Drop the network= prefix locally: DuckDB would expose it as a Hive column that
+        # shadows the JSON "network" field, and the load would fail.
+        dest = PENDING_DIR / key[key.index("ingest_date=") :]
         dest.parent.mkdir(parents=True, exist_ok=True)
         s3.download_file(bucket, key, str(dest))
 

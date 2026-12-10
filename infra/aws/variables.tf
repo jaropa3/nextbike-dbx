@@ -13,7 +13,7 @@ variable "project_name" {
 variable "nextbike_api_url" {
   description = "citybik.es network endpoint the Lambda polls."
   type        = string
-  default     = "https://api.citybik.es/v2/networks/veturilo-nextbike-warsaw"
+  default     = "https://api.citybik.es/v2/networks/metrorower"
 }
 
 variable "request_timeout_seconds" {
@@ -36,10 +36,4 @@ variable "alert_email" {
     condition     = can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", var.alert_email))
     error_message = "alert_email must be a valid email address."
   }
-}
-
-variable "off_season" {
-  description = "Veturilo winter break (Dec-Feb): the frozen API is expected, so freshness alarm notifications are muted."
-  type        = bool
-  default     = false
 }

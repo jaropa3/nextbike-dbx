@@ -28,21 +28,12 @@ vars:
   # them), so both always apply the same threshold.
   raw_min_snapshots_per_hour: 50
 
-# Both hooks below are DuckDB-only statements (TimeZone assignment syntax, spatial
-# extension) that error out verbatim on other adapters - dispatched per target.type
-# inside the macros themselves (see macros/set_session_timezone.sql,
-# macros/load_spatial_extension.sql), so they no-op outside duckdb instead of needing
-# a second copy of this hook list per target.
-on-run-start:
-  - "{{ set_session_timezone() }}"
-  - "{{ load_spatial_extension() }}"
-
 # Silences the "snapshot timestamp columns don't match derived column 'updated_at'"
 # warning on dim_station. It's a permanent, cosmetic type-NAME mismatch (TIMESTAMP vs
 # TIMESTAMP WITH TIME ZONE) baked into dbt-duckdb's snapshot_get_time(), which always
 # returns a naive TIMESTAMP - it will fire on every `dbt snapshot` run regardless of the
-# on-run-start hook above, which fixes the real value-correctness risk but can't change
-# the type name being compared. Silencing it, not fixing it - see docs/runbook.md.
+# UTC session set in profiles.yml, which fixes the real value-correctness risk but can't
+# change the type name being compared. Silencing it, not fixing it - see docs/runbook.md.
 flags:
   warn_error_options:
     silence:

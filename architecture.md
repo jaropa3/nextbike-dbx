@@ -1,45 +1,60 @@
 # Architektura
 
-Snapshoty stacji Veturilo co minutę lądują w S3, skąd dwiema ścieżkami — lokalną (DuckDB) i
-chmurową (Databricks) — trafiają do `raw_nextbike`, a jeden projekt dbt buduje z nich marty.
+Snapshoty stacji sieci Nextbike (obecnie Metrorower, sieć ustawiana przez `NEXTBIKE_API_URL`;
+Veturilo ma przerwę zimową XII–II) co minutę lądują w S3. Stamtąd dwiema ścieżkami, lokalną
+(DuckDB) i chmurową (Databricks), trafiają do `raw_nextbike`, a jeden projekt dbt buduje z nich marty.
 Pełny opis i decyzje: [README](../README.md) · operacje: [runbook](runbook.md).
 Schematy tabel (DBML): [raw_nextbike](diagrams/raw_nextbike.dbml) · [marty](diagrams/nextbike_mart.dbml).
 
 ## Kontekst (big picture)
 
-Wspólny rdzeń, dwa środowiska uruchomieniowe: obie ścieżki czytają ten sam kontrakt plików w S3
-i budują marty tym samym projektem dbt. Szczegóły każdego bloku w sekcjach niżej.
+Wspólny rdzeń, dwa środowiska uruchomieniowe: obie ścieżki czytają ten sam kontrakt plików
+(partycje Hive `ingest_date=/ingest_hour=/`) i budują marty tym samym projektem dbt. Lokalnie
+snapshot może też iść z API prosto na dysk (Quick start, bez AWS). Szczegóły każdego bloku w sekcjach niżej.
 
 ```mermaid
 flowchart LR
     API(["citybik.es API"])
     INGEST["Ingest AWS<br/>Lambda"]
-    S3[("S3 raw<br/>ingest_date=/ingest_hour=/")]
+    S3[("S3 raw<br/>partycje Hive")]
     LOCAL["Ścieżka lokalna<br/>DuckDB"]
     DBX["Ścieżka Databricks<br/>Unity Catalog"]
     DBT["dbt<br/>1 projekt · 2 targety"]
     BI["BI"]
 
     API --> INGEST --> S3
-    S3 --> LOCAL -- "target dev" --> DBT
-    S3 --> DBX -- "target databricks" --> DBT
+    API -- "main.py ingest (Quick start)" --> LOCAL
+    S3 -. "pull_from_s3 (opcjonalnie)" .-> LOCAL
+    LOCAL -- "target dev" --> DBT
+    S3 -- "⚠ prefiks network= nieobsługiwany" --> DBX
+    DBX -- "target databricks" --> DBT
     DBT --> BI
+
+    linkStyle 5 stroke:#d33,stroke-dasharray:5 5
 ```
 
 ## Ingest (AWS) — `infra/aws`
 
 ```mermaid
 flowchart LR
-    API(["citybik.es API<br/>veturilo-nextbike-warsaw"])
+    API(["citybik.es API<br/>NEXTBIKE_API_URL (metrorower)"])
     SCHED["EventBridge Scheduler<br/>rate(1 minute)"]
     LAMBDA["Lambda<br/>Pydantic + Fail Fast"]
-    S3[("S3 raw bucket<br/>ingest_date=/ingest_hour=/&lt;api_ts&gt;.json")]
+    S3[("S3 raw bucket<br/>network=&lt;id&gt;/ingest_date=/ingest_hour=/&lt;api_ts&gt;.json")]
     CW["CloudWatch Logs<br/>14 dni"]
+    MF["Metric filter<br/>SourceLagSeconds"]
+    ALARM{{"Alarm source_stale<br/>lag &gt; 15 min lub brak udanego runu"}}
+    SNS["SNS → e-mail"]
 
     SCHED -.-> LAMBDA
     API --> LAMBDA --> S3
-    LAMBDA -.-> CW
+    LAMBDA -. "JSON run summary" .-> CW
+    CW -.-> MF -.-> ALARM -.-> SNS
 ```
+
+Pełny format klucza to kontrakt między trzema miejscami: [lambda_handler.py](../infra/aws/lambda/lambda_handler.py)
+(zapis), [pull_from_s3.py](../scripts/pull_from_s3.py) (lokalnie obcina prefiks `network=`) i
+[merge_raw_nextbike.sql](../infra/databricks/sql/merge_raw_nextbike.sql) (czyta jeszcze `ingest_date=` z głównego poziomu bucketu).
 
 ## Ścieżka lokalna — `src/`, `scripts/`
 
@@ -51,7 +66,7 @@ flowchart LR
     API(["citybik.es API"])
 
     subgraph LOCAL["Ścieżka lokalna"]
-        PULL["pull_from_s3.py<br/>kursor StartAfter → state.json"]
+        PULL["pull_from_s3.py<br/>kursor StartAfter → state.json<br/>obcina prefiks network="]
         INGEST["main.py ingest<br/>lokalny odpowiednik Lambdy"]
         PENDING["data/raw/pending/"]
         LOAD["main.py load<br/>1× INSERT, sha256 pliku<br/>ON CONFLICT DO NOTHING"]
@@ -73,6 +88,10 @@ flowchart LR
 
 Granica idempotencji: `MERGE` insert-only z oknem 3 dni UTC (dzień startu + 2 poprzednie).
 
+> ⚠ **Znany problem:** Lambda zapisuje pod `network=<id>/ingest_date=.../`, a loader czyta
+> `ingest_date=.../` z głównego poziomu bucketu. Dopóki ścieżki nie zostaną ujednolicone, job nie
+> zobaczy nowych plików (czerwona przerywana strzałka). Job jest wdrożony jako wstrzymany (`PAUSED`).
+
 ```mermaid
 flowchart LR
     S3[("S3 raw bucket")]
@@ -81,23 +100,30 @@ flowchart LR
         EXT["External location<br/>rola IAM UC"]
         LOADER["task nextbike_loader<br/>MERGE insert-only<br/>okno: 3 dni UTC"]
         RAW_X[("workspace.nextbike<br/>raw_nextbike")]
-        DAILY["nextbike_daily_dbt<br/>01:30 Europe/Warsaw<br/>loader → build → test kompletności"]
+        DAILY["nextbike_daily_dbt<br/>00:30 UTC · PAUSED<br/>loader → build → test kompletności"]
         DBT["dbt build · target databricks<br/>SQL Warehouse"]
     end
 
     subgraph GH["GitHub"]
         REPO["repo: dbt_project/<br/>gałąź var.dbt_git_branch"]
-        CI["GitHub Actions dbt-ci.yml<br/>push main + PR · bez sekretów<br/>deps → parse → compile"]
+        PYCI["GitHub Actions python-ci.yml<br/>push main + PR · bez sekretów<br/>pytest"]
+        CI["GitHub Actions dbt-ci.yml<br/>push main + PR · bez sekretów<br/>deps → parse → build na fixtures (DuckDB)"]
     end
 
     PBI["Power BI<br/>konektor Databricks"]
+    MAIL["e-mail on_failure<br/>var.alert_emails"]
 
-    S3 --> EXT --> LOADER --> RAW_X --> DBT
+    S3 -- "⚠ prefiks network=" --> EXT
+    EXT --> LOADER --> RAW_X --> DBT
     REPO -. "git_source: checkout<br/>przy każdym runie" .-> DAILY
     DAILY -. 1 .-> LOADER
     DAILY -. 2 .-> DBT
     CI -. "waliduje kod" .-> REPO
+    PYCI -. "testuje kod Pythona" .-> REPO
     DBT -- "marty · prod" --> PBI
+    DAILY -. "fail" .-> MAIL
+
+    linkStyle 0 stroke:#d33,stroke-dasharray:5 5
 ```
 
 ## Lineage dbt
@@ -106,6 +132,7 @@ flowchart LR
 flowchart LR
     RAW[("source: raw.raw_nextbike")]
     SEED[("seed: holidays")]
+    SEED2[("seed: stations_without_slots")]
 
     subgraph STG["staging"]
         stg["stg_veturilo<br/>incremental merge<br/>key: station_snapshot_key"]
@@ -137,9 +164,11 @@ flowchart LR
     end
 
     TEST{{"test: raw previous day complete<br/>error: databricks · warn: dev"}}
+    NNE{{"test generyczny: not_null_except<br/>slots / empty_slots"}}
 
     RAW --> stg
     RAW -.-> TEST
+    SEED2 -. "lista wyjątków" .-> NNE
     SEED --> cal --> dd & hr
     stg --> bs & sc & hr & dc & ls
     sc --> snap --> dsh & sd
@@ -153,7 +182,7 @@ flowchart LR
     classDef stage fill:#3b82c4,stroke:#1f5a91,color:#fff
     classDef inter fill:#d08a2e,stroke:#9a6216,color:#fff
     classDef mart fill:#3f9a5c,stroke:#256b3c,color:#fff
-    class RAW,SEED raw
+    class RAW,SEED,SEED2 raw
     class stg stage
     class bs,sc,hr,dc,sd,ls,cal,snap inter
     class dd,dsh,trips,flow,fh,fsd,reb,rpt mart
@@ -161,7 +190,8 @@ flowchart LR
 
 ## Legenda
 
-- `-->` przepływ danych · `-.->` sterowanie (harmonogram, trigger, logi, CI).
+- `-->` przepływ danych · `-.->` sterowanie (harmonogram, trigger, logi, alerty, CI).
+- Czerwona przerywana strzałka z ⚠: przepływ istnieje w kodzie, ale dziś nie działa (znany problem).
 - `[( )]` tabela / plik danych · `[ ]` kod lub job · `([ ])` system zewnętrzny · `{{ }}` test.
 - Kolory w lineage: szary raw/seed · niebieski staging · pomarańczowy intermediate + snapshot · zielony marts.
 - Marty bez dopisku materializacji to `table`.

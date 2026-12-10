@@ -55,7 +55,12 @@ models:
       - name: empty_slots_avg
         description: "Average number of empty docking slots at the station across all snapshots in the hour."
         tests:
-          - not_null
+          # NULL allowed only for stations listed in seeds/stations_without_slots.csv
+          # (e.g. Metrorower 27448 has no racks); any other NULL fails the build.
+          - not_null_except:
+              arguments:
+                exceptions: ref('stations_without_slots')
+                exception_key: station_id
           - dbt_utils.accepted_range:
               arguments:
                 min_value: 0
@@ -104,7 +109,12 @@ models:
       - name: slots_at_station
         description: "Number of docking slots at the station."
         tests:
-          - not_null
+          # NULL allowed only for stations listed in seeds/stations_without_slots.csv
+          # (e.g. Metrorower 27448 has no racks); any other NULL fails the build.
+          - not_null_except:
+              arguments:
+                exceptions: ref('stations_without_slots')
+                exception_key: station_id
           - dbt_utils.accepted_range:
               arguments:
                 min_value: 0
@@ -136,10 +146,10 @@ models:
 
   - name: int_station_distances
     description: >
-      Geodesic distance matrix between every pair of currently-active stations
+      Great-circle (Haversine) distance matrix between every pair of currently-active stations
       (current SCD2 version in the dim_station snapshot, via the scd2_is_current macro), ~N*N rows. Table in DuckDB, not an
       external file - a one-time, rarely-changing lookup, cheap to join against
-      instead of recomputing ST_Distance_Spheroid per trip in fct_bike_trips.
+      instead of recomputing the formula per trip in fct_bike_trips.
 
     columns:
       - name: start_station_id
@@ -149,7 +159,7 @@ models:
         description: "Business key of the destination station."
         tests: [not_null]
       - name: distance_km
-        description: "Geodesic (WGS84 spheroid) distance in km; 0.0 for start_station_id = end_station_id."
+        description: "Great-circle distance in km (Haversine, sphere of radius 6371 km); 0.0 for start_station_id = end_station_id."
         tests:
           - not_null
           - dbt_utils.accepted_range:
@@ -225,3 +235,31 @@ models:
       - name: is_complete_day
         description: "True when hours_observed = 24."
         tests: [not_null]
+
+unit_tests:
+  - name: test_station_distances_match_known_distances
+    description: >
+      Guards the distance formula against swapped latitude/longitude, which not_null and
+      accepted_range cannot see. One pair runs due north and one due east, because a swap
+      distorts the two axes differently. Expected values were computed outside the model, from
+      the angle between 3D vectors on the same 6371 km sphere; the WGS84 ellipsoid gives
+      11.127 km and 6.837 km, i.e. within 0.4%.
+    model: int_station_distances
+    given:
+      - input: ref('dim_station')
+        # dbt_valid_to repeats the scd2_high_date() literal: custom macros are not available in YAML.
+        rows:
+          - {station_id: origin, latitude: 52.2, longitude: 21.0, dbt_valid_to: "9999-12-31 00:00:00+00:00"}
+          - {station_id: north, latitude: 52.3, longitude: 21.0, dbt_valid_to: "9999-12-31 00:00:00+00:00"}
+          - {station_id: east, latitude: 52.2, longitude: 21.1, dbt_valid_to: "9999-12-31 00:00:00+00:00"}
+    expect:
+      rows:
+        - {start_station_id: origin, end_station_id: origin, distance_km: 0.0}
+        - {start_station_id: origin, end_station_id: north, distance_km: 11.119}
+        - {start_station_id: origin, end_station_id: east, distance_km: 6.815}
+        - {start_station_id: north, end_station_id: origin, distance_km: 11.119}
+        - {start_station_id: north, end_station_id: north, distance_km: 0.0}
+        - {start_station_id: north, end_station_id: east, distance_km: 13.038}
+        - {start_station_id: east, end_station_id: origin, distance_km: 6.815}
+        - {start_station_id: east, end_station_id: north, distance_km: 13.038}
+        - {start_station_id: east, end_station_id: east, distance_km: 0.0}
